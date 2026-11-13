@@ -1,9 +1,9 @@
 # 焰哨 FlameSentry · 前端展示层重构规划
 
-> 版本：v1.1（主体已实施，转历史存档）
+> 版本：v1.0（待评审）
 > 范围：`fire_agent_front` 展示层（views / components / layout / style / api / stores）
 > 硬约束：**现有功能完全不受影响** —— 不删减业务能力、不改变接口调用结果、不破坏现有交互逻辑
-> 说明：阶段 0/3/4/5 已完成并合入 master，阶段 6 部分完成；本文保留重构前的基线与规划原文便于回溯。其中「SSE token 走 query」等基线描述已被后续安全加固取代——现状为 `fetch + Authorization` 请求头订阅、15 小时滑动会话、仅 5 个公开端点。当前事实以 `README.md` / `整体实现.md` 为准。
+> 说明：本文档只做规划，**尚未改动任何代码**。确认后再按第 5 节分阶段实施。
 
 ---
 
@@ -15,7 +15,7 @@
 
 ---
 
-## 1. 现状梳理与主要问题（重构前基线）
+## 1. 现状梳理与主要问题
 
 ### 1.1 技术栈现状
 
@@ -44,9 +44,9 @@
 | 分层 | `api/v1/routes` → `services` → `repositories` → `models`；`schemas` 做 DTO |
 | 多智能体 | `agents/`（orchestrator / data / gis / rag / report）+ `workflows/agent_workflow.py`（LangGraph） |
 | 统一响应 | `{ code, message, data }`，`code === 200` 为成功 |
-| 鉴权 | JWT Bearer；**重构前基线**中 SSE 端点因 `EventSource` 不能带 Header，token 走 query 参数（现状已改为 `Authorization` 请求头） |
+| 鉴权 | JWT Bearer；SSE 端点因 `EventSource` 不能带 Header，token 走 query 参数 |
 
-### 1.2 接口契约清单（重构前基线：前端实际调用）
+### 1.2 接口契约清单（前端当前实际调用）
 
 统一前缀：`/api/v1`（由 `utils/config.js` 从 `import.meta.env.VITE_API_BASE` 读取，开发/生产均走同源代理）。
 
@@ -64,7 +64,7 @@
 | Agent | POST | `/agent/tasks` | `views/agent-center/index.vue` |
 | Agent | GET/DELETE | `/agent/tasks`、`/agent/tasks/{id}` | 同上 |
 | Agent | POST | `/agent/tasks/{id}/resume`（HITL 审批） | 同上 |
-| Agent | GET | `/agent/tasks/{id}/stream`（**SSE**，基线用 `?token=`，现状走请求头） | 同上 |
+| Agent | GET | `/agent/tasks/{id}/stream?token=`（**SSE**） | 同上 |
 | Agent | GET | `/agent/status`、`/agent/capabilities` | 同上 / `components/SystemCapabilities.vue` |
 | 报告 | GET | `/reports/list`、`/reports/{id}`、`/reports/export/{id}?format=` | `views/report-center/index.vue` |
 | 报告 | DELETE | `/reports/{id}` | 同上；`agent-center` 也调 `/reports/{id}` |
@@ -179,7 +179,7 @@ src/  共 16,894 行（.vue/.js/.css）
 | 目标 | 度量口径 |
 |---|---|
 | G1 消除重复 | 图表全屏/分页/resize 逻辑 5 份 → 1 份；历史列表 3 份 → 1 份；HTTP 层 3 套 → 1 套 |
-| G2 降低单文件复杂度 | 无 `.vue` 文件 > 800 行 —— ✅ **验收时已达成**（最大 756 行）；后续功能迭代后 `agent-center/index.vue` 回升至约 1,845 行，G2 需重新评估 |
+| G2 降低单文件复杂度 | 无 `.vue` 文件 > 800 行 —— ✅ **已达成**（最大 756 行，见阶段 4） |
 | G3 建立通用组件层 | ≥ 8 个通用组件被 ≥ 2 个页面复用 |
 | G4 样式令牌化 | 页面内硬编码 hex/rgba 数量下降 ≥ 80%，且浅色/深色切换无遗留不换肤元素 |
 | G5 统一 API 层 | 所有请求经 `api/*`，视图中不出现裸 `fetch` / 内联 `API_BASE` |
@@ -348,7 +348,7 @@ props:  modelValue(全屏开关), title, columns(表格列), rows(表格数据),
 - `api/http.js` 作为唯一内核，**完整继承** `utils/authFetch.js` 现有行为：附加 `Authorization: Bearer`、401 → `auth.logout()` + 跳 `/login`（带 `redirect`）、`parseJson` 的 `code !== 200` 抛错规则。
 - `views/admin/index.vue` 的内联 authFetch 与 `views/profile/index.vue` 的裸 fetch **统一接入** `api/*`。
   - ⚠️ profile 接入后会新增 401 跳转行为（原为不跳转）。这是**修复既有不一致**，如要求严格等价请告知。
-- 流式请求（`rag/ask/stream`）与 SSE（`agent/tasks/{id}/stream`）保持读取循环不变，仅把 URL 构造搬进 `api/*`。（现状：SSE 已由安全加固改为 `fetch + Authorization` 请求头，见 `docs/安全加固方案.md` §2.5）
+- 流式请求（`rag/ask/stream`）与 SSE（`agent/tasks/{id}/stream?token=`）保持现有实现方式不变，仅把 URL 构造搬进 `api/*`。
 - Pinia store 维持现状（auth / theme），**不新增全局 store**；页面私有状态留在页面/composable 内。
 
 ---
@@ -422,7 +422,7 @@ props:  modelValue(全屏开关), title, columns(表格列), rows(表格数据),
 
 ---
 
-### 阶段 4：页面拆分 ✅ **已完成并合入 master（验收时 G2 达成：无 `.vue` > 800 行）**
+### 阶段 4：页面拆分 ✅ **已完成并合入 master（G2 已达成：无 `.vue` > 800 行）**
 
 > **已落地**（8 次提交：`74e7017` / `9c2e4b7` / `62fb364` / `d82a106` / `277d96c` / `4276fb8` / `917318e` / `9534eda`，均已在 `master`）
 > - **admin**（`74e7017`）：2,046 行 → 外壳 287 + 6 个子组件（Overview/Datasource/Model/Agent/Logs/Users）。
@@ -453,7 +453,7 @@ props:  modelValue(全屏开关), title, columns(表格列), rows(表格数据),
 > - **Map3D**（`9534eda`）：971 → 737，投影/几何/聚合搬入 `utils/map3dGeo.js`，两个 shader 与 `disposeGroup`
 >   搬入 `utils/map3dMaterial.js`，双主题配色搬入 `utils/map3dTheme.js`；**渲染内核逻辑一字未改**（符合 2.3 非目标）。
 >
-> **G2 验收时状态**：`src` 下最大 `.vue` = `agent-center/index.vue` 756 行，当时全项目 0 个文件 > 800 行；后续功能迭代该文件已增至约 1,845 行，需重新拆分。
+> **G2 现状**：`src` 下最大 `.vue` = `agent-center/index.vue` 756 行，全项目 0 个文件 > 800 行。
 
 > **CSS 拆分手法（可复用）**：`<style scoped>` 近似扁平时可写脚本按「类名 → 归属组件」自动切分，配合
 > 函数守恒 / class 守恒 / 类名覆盖 + 括号平衡三项校验，比手工搬运可靠得多。
@@ -569,7 +569,7 @@ props:  modelValue(全屏开关), title, columns(表格列), rows(表格数据),
 - [ ] 请求前缀：`VITE_API_BASE` → `/api/v1`
 - [ ] 401 处理：`auth.logout()` + 跳 `/login?redirect=`
 - [ ] 成功判定：`json.code === 200`
-- [ ] SSE：`GET /api/v1/agent/tasks/{id}/stream`（重构前基线为 `?token=`；现状已改为 `Authorization` 请求头）
+- [ ] SSE：`GET /api/v1/agent/tasks/{id}/stream?token=`
 - [ ] 导航项：`icon-ditu01 / icon-jingweidu / icon-023tuceng / icon-duobianxing / icon-relitu / icon-radio-on`
 
 ---

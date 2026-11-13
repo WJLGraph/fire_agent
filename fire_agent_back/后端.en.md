@@ -249,7 +249,7 @@ Base path `/api/v1`. **Every endpoint except `/`, `/health`, `/auth/login`, `/au
 | GET | `/admin/logs?limit=` | Logs (200-entry ring buffer) |
 | GET | `/admin/users` | User list |
 | PUT | `/admin/users/{user_id}/role` | Change role (self-change blocked) |
-| DELETE | `/admin/users/{user_id}` | Delete user (self-delete blocked) |
+| DELETE | `/admin/users/{user_id}` | Delete user (self-delete blocked; purges owned data) |
 
 ### 5.7 Auth (`/auth`)
 

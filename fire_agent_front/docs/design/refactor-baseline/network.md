@@ -3,7 +3,6 @@
 > 用途：阶段 1（API 层收敛）验收时逐条比对 —— **URL、Method、请求体、响应解析结果必须与本表一致**。
 > 记录时间：2026-10-31 · 基于 `master` 工作区源码静态提取
 > 脱敏：本文只记录路径与参数结构，**不记录任何真实 Key / Token / 账号密码**。
-> **存档说明**：本表是重构前的历史快照。后续变化：SSE 已改为 `fetch + Authorization` 请求头（`?token=` 仅保留给缓存旧 bundle 兜底）；会话改为 15 小时滑动续期；除 `/`、`/health`、`/auth/login`、`/auth/register`、`/dashboard/summary` 外全部接口需鉴权；报告流首帧补 `report_snapshot`。当前事实以 `README.md` / `整体实现.md` 为准。
 
 ## 通用约定
 
@@ -11,7 +10,7 @@
 |---|---|
 | 基址 | `import.meta.env.VITE_API_BASE`（dev/prod 均为 `/api`）→ `API_BASE`，`API_V1 = ${API_BASE}/v1` |
 | 鉴权 | `Authorization: Bearer <token>`（取自 `localStorage.fire_agent_token`） |
-| SSE 例外 | **重构前**：`EventSource` 无法带 Header → token 走 query：`?token=<urlencoded>`。**现状**：改为 `fetch + ReadableStream`，走 `Authorization: Bearer` |
+| SSE 例外 | `EventSource` 无法带 Header → token 走 query：`?token=<urlencoded>` |
 | 成功判定 | `json.code === 200`，业务数据在 `json.data` |
 | 401 行为 | `utils/authFetch.js`：`auth.logout()` + 跳 `/login?redirect=<当前 fullPath>` |
 
@@ -69,7 +68,7 @@
 | GET | `/api/v1/agent/tasks/{id}` | — |
 | DELETE | `/api/v1/agent/tasks/{id}` | — |
 | POST | `/api/v1/agent/tasks/{id}/resume` | `{action: approve\|edit\|reject, content, comment}` |
-| GET | `/api/v1/agent/tasks/{id}/stream` | 重构前：`?token=`，**SSE / EventSource**；现状：`Authorization` 请求头 + fetch 流，首帧 `report_snapshot` |
+| GET | `/api/v1/agent/tasks/{id}/stream` | `?token=`，**SSE / EventSource** |
 | GET | `/api/v1/agent/status` | — |
 | GET | `/api/v1/agent/capabilities` | — |
 

@@ -233,7 +233,7 @@ The following leftover files from earlier versions (untracked in git, referenced
 | Model access | Four provider blocks (Bailian / AMD GPU Cloud / LongCat / Ollama): provider switch, masked API key (`sk-***xxx`), model selection, save writes `.env` and hot-reloads, real LLM invoke test; **Bailian free-tier catalog** (5 tabs: LLM / vision / omni / speech / embedding, live availability, ordered free-first → longer validity → current → verified, one-click "Use"); **AMD 4-class catalog** (LLM / vision / speech / OCR, live tokenfactory crawl, free / limited-free / paid tiers); **LongCat catalog**; **Bailian quota snapshot** (5 categories + account quota table) |
 | Agent params | Orchestration temperature / report temperature / max agents |
 | Logs | 200-entry ring buffer (agent tasks / config changes / user management / connection tests), 30s polling |
-| Users | User list, role change (self-change blocked), delete user (self-delete blocked) |
+| Users | User list, role change (self-change blocked), delete user (self-delete blocked; purges owned data) |
 
 ### 4.8 Profile (`/profile`)
 
@@ -429,6 +429,14 @@ server {
 - Secrets and logs: `JWT_SECRET` startup self-check (production rejects empty / <32-byte / publicly known placeholder values); keys and tokens are redacted from logs and error messages.
 - Frontend: admin console links bind `:href` only for https URLs (blocks `javascript:`); dashboard data fetching goes through `authFetch` (a raw `fetch` previously made a 401 look like "local fallback data" forever).
 - Production (`ENV=production`) disables `/docs` and `/redoc`.
+
+**Interaction hardening & accessibility (2026-11-13)**
+
+- Smart query: empty parse results no longer raise a null pointer misreported as a network error; router guard fails closed on undecidable auth errors.
+- Agent Center: submit/retry locks for `Ctrl+Enter` and voice callbacks (previously bypassed button `disabled`); approval polling is unmounted safely.
+- Delete / clear-history actions uniformly confirm twice and report failures; report / log / document lists use request sequence numbers so stale responses never overwrite fresh results.
+- Map3D pauses frames when hidden or the tab is inactive; Map2D destroys instances and layer resources on unmount; the map toolbar uses native `button` + `menu` semantics (arrow keys / Esc / focus restore).
+- Streaming reports and RAG answers expose `aria-busy` with stage announcements so character-by-character output does not interrupt screen readers.
 
 ### v1.0.1
 

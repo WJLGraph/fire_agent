@@ -249,7 +249,7 @@ fire_agent_back/
 | GET | `/admin/logs?limit=` | 系统日志（环形缓冲 200） |
 | GET | `/admin/users` | 用户列表 |
 | PUT | `/admin/users/{user_id}/role` | 修改角色（防自改） |
-| DELETE | `/admin/users/{user_id}` | 删除用户（防自删） |
+| DELETE | `/admin/users/{user_id}` | 删除用户（防自删，连同其任务/报告/文档/历史一并清理） |
 
 ### 5.7 认证（`/auth`）
 
