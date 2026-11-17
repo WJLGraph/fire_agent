@@ -1,129 +1,63 @@
-# 网络请求基线（重构前）
+# 网络层基线（refactor-baseline/network）
 
-> 用途：阶段 1（API 层收敛）验收时逐条比对 —— **URL、Method、请求体、响应解析结果必须与本表一致**。
-> 记录时间：2026-10-31 · 基于 `master` 工作区源码静态提取
-> 脱敏：本文只记录路径与参数结构，**不记录任何真实 Key / Token / 账号密码**。
-> **存档说明**：本表是重构前的历史快照。后续变化：SSE 已改为 `fetch + Authorization` 请求头（`?token=` 仅保留给缓存旧 bundle 兜底）；会话改为 15 小时滑动续期；除 `/`、`/health`、`/auth/login`、`/auth/register`、`/dashboard/summary` 外全部接口需鉴权；报告流首帧补 `report_snapshot`。当前事实以 `README.md` / `整体实现.md` 为准。
+> 更新时间 2026-11-17 · 本文件为网络层重构时的基线快照，现重构为当前 [src/api/http.js](../../../src/api/http.js) 的设计契约
 
-## 通用约定
+## 契约
 
-| 项 | 值 |
-|---|---|
-| 基址 | `import.meta.env.VITE_API_BASE`（dev/prod 均为 `/api`）→ `API_BASE`，`API_V1 = ${API_BASE}/v1` |
-| 鉴权 | `Authorization: Bearer <token>`（取自 `localStorage.fire_agent_token`） |
-| SSE 例外 | **重构前**：`EventSource` 无法带 Header → token 走 query：`?token=<urlencoded>`。**现状**：改为 `fetch + ReadableStream`，走 `Authorization: Bearer` |
-| 成功判定 | `json.code === 200`，业务数据在 `json.data` |
-| 401 行为 | `utils/authFetch.js`：`auth.logout()` + 跳 `/login?redirect=<当前 fullPath>` |
+### 地址
 
-## 端点清单（前端当前实际调用）
+- `API_BASE`：`VITE_API_BASE || '/api'`（去尾斜杠）；`API_V1 = API_BASE + '/v1'`。
+- 开发：Vite 代理 `/api → http://localhost:8000`；生产：Nginx 反代 `/api → backend:8000`；跨域名部署才改 `.env.production`。
 
-### auth — `views/profile/index.vue`（裸 fetch）、`stores/auth.js`
+### authFetch 行为（所有请求的唯一入口）
 
-| Method | 路径 | 请求体 | 现状 |
-|---|---|---|---|
-| POST | `/api/v1/auth/login` | `{username, password}` | stores/auth.js |
-| POST | `/api/v1/auth/register` | `{username, password, email}` | stores/auth.js |
-| PUT | `/api/v1/auth/me` | `{email}` | profile（裸 fetch，手动拼 Header） |
-| PUT | `/api/v1/auth/me/password` | `{old_password, new_password, confirm_password}` | profile（裸 fetch） |
+请求生命周期：
 
-### dashboard — `api/dashboard.js`
+```mermaid
+sequenceDiagram
+    participant M as 页面/组件
+    participant A as api/* 模块
+    participant H as authFetch
+    participant B as 后端
+    participant S as auth store
+    M->>A: 调用 api 函数
+    A->>H: get/post/put/del/*Raw/postForm/postStream
+    H->>H: Headers 注入 Bearer token
+    H->>B: fetch
+    alt 401
+        B-->>H: 401
+        H->>S: logout()（清单例流状态）
+        H-->>A: throw 登录已过期
+    else 正常
+        B-->>H: 200 + X-Token-Refresh?
+        H->>S: consumeRefreshedToken → setToken 落盘
+        H-->>A: 信封解包 / 原始 Response
+    end
+    A-->>M: data 或异常（message 可直接展示）
+```
 
-| Method | 路径 | 参数 |
-|---|---|---|
-| GET | `/api/v1/dashboard/history-fires` | `start_date, end_date, city, confidence, page, page_size` |
-| GET | `/api/v1/dashboard/predict-risks` | `year, month, day, view_mode, city` |
-| GET | `/api/v1/dashboard/summary` | `start_date, end_date`（**已定义未使用**） |
+1. 自动注入 `Authorization: Bearer <token>`（token 来自 Pinia auth store，localStorage 持久化）。
+2. 响应头含 `X-Token-Refresh` → 调 `setToken()` 落盘（后端滑动会话：15h 空闲过期，每次成功鉴权重签）。
+3. HTTP 401 → `logout()`（清理单例流状态）→ 跳 `/login`。
+4. 响应体为统一信封 `{code, message, data}`：`code === 200` 返回 `data`；否则抛 `Error(message)`（message 面向用户，可直接展示）。
 
-> 该模块使用独立 `request()`：拼 URLSearchParams（跳过 `undefined/null/''`）→ `!res.ok` 抛 `HTTP xxx` → `json.code !== 200` 抛 `json.message` → 返回 `json.data`。
+### 变体
 
-### query — `views/smart-query/index.vue`
+| 导出 | 用途 |
+| --- | --- |
+| `get / post / put / del` | 常规 JSON，返回解包后的 `data` |
+| `getRaw / postRaw / putRaw / deleteRaw` | 返回原始 `Response`——需要判 404（报告详情）、403（用户列表）、`res.ok`（角色修改/删除用户）的场景 |
+| `postFormJson` | FormData 上传（知识库文档、视觉识别、ASR） |
+| `postRaw` | 响应为二进制（TTS 音频、识别原图、导出文件） |
+| `postStream` | SSE 消费：`fetch` + reader，按帧解析 `event:` / `data:`；Agent 进度、报告增量、RAG 流式问答；鉴权走请求头，token 不进 URL |
+| `withQuery` | 查询串拼接（分页、format 等场景） |
 
-| Method | 路径 | 请求体/参数 |
-|---|---|---|
-| POST | `/api/v1/query/execute` | `{query}` |
-| GET | `/api/v1/query/history` | — |
-| GET | `/api/v1/query/history/{id}` | — |
-| DELETE | `/api/v1/query/history` | — |
-| DELETE | `/api/v1/query/history/{id}` | — |
+### SSE 帧约定（与后端 report_channels 对齐)
 
-### rag — `views/knowledge-base/index.vue`
+`step` / `think` / `think_reset` / `report_delta` / `report_snapshot` / `approval` / `report` / `error`；空闲期后端推送 `: ping` 注释行保活，解析层直接跳过。
 
-| Method | 路径 | 请求体 |
-|---|---|---|
-| POST | `/api/v1/rag/ask` | `{query, top_k}` |
-| POST | `/api/v1/rag/ask/stream` | `{query, top_k}`（**fetch + reader 流式，非 EventSource**） |
-| GET | `/api/v1/rag/documents` | — |
-| POST | `/api/v1/rag/documents` | `FormData{file, category}` |
-| DELETE | `/api/v1/rag/documents/{id}` | — |
-| GET | `/api/v1/rag/history` | — |
-| GET | `/api/v1/rag/history/{id}` | — |
-| DELETE | `/api/v1/rag/history` | — |
-| DELETE | `/api/v1/rag/history/{id}` | — |
+## 禁止事项
 
-### agent — `views/agent-center/index.vue`、`components/SystemCapabilities.vue`
-
-| Method | 路径 | 请求体/参数 |
-|---|---|---|
-| POST | `/api/v1/agent/tasks` | `{query}` |
-| GET | `/api/v1/agent/tasks` | — |
-| GET | `/api/v1/agent/tasks/{id}` | — |
-| DELETE | `/api/v1/agent/tasks/{id}` | — |
-| POST | `/api/v1/agent/tasks/{id}/resume` | `{action: approve\|edit\|reject, content, comment}` |
-| GET | `/api/v1/agent/tasks/{id}/stream` | 重构前：`?token=`，**SSE / EventSource**；现状：`Authorization` 请求头 + fetch 流，首帧 `report_snapshot` |
-| GET | `/api/v1/agent/status` | — |
-| GET | `/api/v1/agent/capabilities` | — |
-
-### reports — `views/report-center/index.vue`、`views/agent-center/index.vue`
-
-| Method | 路径 | 参数 |
-|---|---|---|
-| GET | `/api/v1/reports/list` | `page, page_size, report_type` |
-| GET | `/api/v1/reports/{id}` | — |
-| DELETE | `/api/v1/reports/{id}` | — |
-| GET | `/api/v1/reports/export/{id}` | `?format=md\|html` → **blob 下载 / 打印** |
-
-### vision（媒体） — `views/dashboard/index.vue`、`utils/speech.js`
-
-| Method | 路径 | 请求体 |
-|---|---|---|
-| POST | `/api/v1/vision/analyze` | `FormData`（图片） |
-| GET | `/api/v1/vision/history` | — |
-| GET | `/api/v1/vision/history/{id}` | — |
-| DELETE | `/api/v1/vision/history/{id}` | — |
-| GET | `/api/v1/vision/image/{id}` | — |
-| POST | `/api/v1/vision/audio/speech` | TTS |
-| POST | `/api/v1/vision/audio/transcriptions` | `FormData`（音频，ASR） |
-
-### admin — `views/admin/index.vue`（内联 authFetch）
-
-| Method | 路径 | 请求体 |
-|---|---|---|
-| GET | `/api/v1/admin/config` | — |
-| POST | `/api/v1/admin/config` | 配置字段（**仅更新非空字段**） |
-| GET | `/api/v1/admin/status` | — |
-| GET | `/api/v1/admin/logs` | `?limit=100` |
-| GET | `/api/v1/admin/users` | — |
-| PUT | `/api/v1/admin/users/{id}/role` | `{role}` |
-| DELETE | `/api/v1/admin/users/{id}` | — |
-| GET | `/api/v1/admin/llm/models` | `?provider=amd\|longcat\|aliyun` |
-| GET | `/api/v1/admin/bailian/quota` | — |
-| POST | `/api/v1/admin/test/db` | — |
-| POST | `/api/v1/admin/test/llm` | — |
-
-## 本地资源（非网络，但属数据降级路径）
-
-| 资源 | 用途 |
-|---|---|
-| `assets/Yunnan_fire.json` | 历史火点（API 降级兜底） |
-| `assets/Yunnan_border.json` | 州市行政边界 |
-| `assets/predict_2025_2026_daily.json` / `_month.json` | 预测火险（API 降级兜底） |
-| `assets/GTWR_Predicted_Risk_2025_2026.csv` | 预测风险原始表 |
-| `assets/yunnan_terrain_normal.png` | 3D 地形贴图 |
-
-## 基线快照说明
-
-- **构建基线**：见 `build-baseline.txt`（`npm run build` 输出，含各 chunk 体积）。
-- **视觉基线**：本环境无可用的无头浏览器截图能力，**未生成截图基线**。改为采用"代码级等价校验"：
-  - 模板结构、class 名、样式规则在拆分/迁移时**逐字搬运**；
-  - 每阶段通过 `npm run build` + 人工页面走查（按 `../frontend-refactor-plan.md` 第 7 节验收清单）确认；
-  - 如需真正的像素级回归，建议在具备浏览器环境时补做。
+- 页面组件内不得直接 `fetch('/api/...')`——一律经 `src/api/*` 模块。
+- 不得把 token 拼进 URL 或 localStorage 之外的存储。
+- 新增后端端点必须先在对应 api 模块补 JSDoc 函数，再在页面使用。

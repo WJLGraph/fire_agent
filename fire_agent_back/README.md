@@ -1,620 +1,578 @@
-# 焰哨 FlameSentry · 智慧火险预警与多智能体协作平台 —— 后端（fire_agent_back）
+# 焰哨 · 森林火险多智能体分析与预警平台（后端）
 
-> **当前版本**：v1.0.1（含 v1.0.1 后续迭代：LongCat 接入 / AMD GPU Cloud 四类能力 / 知识库文档全文与原件 / 启动自愈 / AgentGauntlet 红队 / 安全加固与流式可靠性，详见 [13. 版本记录](#13-版本记录)）
-> 本项目是「焰哨 FlameSentry · 智慧火险预警与多智能体协作平台」（现实使用名：**焰哨多Agent与可视化平台**）的后端部分，基于 **FastAPI + PostgreSQL/PostGIS + LangChain/LangGraph** 构建。
-> 配套前端：[fire_agent_front](https://gitee.com/WJLGraph/Fire_agent_front)（Vue 3 + Vite + OpenLayers + Three.js）
-> **在线演示**：https://wjl2004.ffuf.cn/　or　https://8.156.67.47/login
-> **演示账户**：test / 123456
-> **GitHub 仓库**：https://github.com/wjl-cong/fire_agent（欢迎 Star）
+> 版本 1.0.1 · 更新时间 2026-11-17 · 本文档由当前仓库代码逐文件核对撰写；深度设计文档见 [后端.md](后端.md)，全链路实现拆解见 [整体实现.md](整体实现.md)
+
+焰哨后端是基于 **FastAPI + LangGraph** 构建的森林火险智能分析与预警服务。它以云南 **16 州市、5411 条历史火点** 与 **GTWR 预测火险**数据为底座，通过 **六个协作智能体**（编排、数据、GIS、RAG、报告、评审）组成的多智能体流水线，把一次自然语言指令变成「意图解析 → 并行取证 → 知识增强 → GIS 叠加 → 报告生成 → 自动评审 → 人工审批」的完整闭环，全程 **SSE 流式推送**，支持 **HITL 人工审批闸口** 与 **Postgres 检查点断点续跑**。
+
+[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-latest-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![LangGraph](https://img.shields.io/badge/LangGraph-StateGraph-1C3C3C)](https://langchain-ai.github.io/langgraph/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20PostGIS-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
 
 ---
 
 ## 目录
 
-1. [项目简介与总体架构](#1-项目简介与总体架构)
-2. [技术栈](#2-技术栈)
-3. [项目结构](#3-项目结构)
-4. [数据模型](#4-数据模型)
-5. [API 总览](#5-api-总览)
-6. [Agent 编排](#6-agent-编排)
-7. [LLM 接入与降级](#7-llm-接入与降级)
-8. [RAG 流水线](#8-rag-流水线)
-9. [记忆 · 工具 · 观测 · 评估 · 红队](#9-记忆--工具--观测--评估--红队)
-10. [启动与配置](#10-启动与配置)
-11. [Docker 部署](#11-docker-部署)
-12. [常见问题](#12-常见问题)
-13. [版本记录](#13-版本记录)
+- [功能地图](#功能地图)
+- [总体架构](#总体架构)
+- [多智能体工作流](#多智能体工作流)
+- [一次任务的完整时序](#一次任务的完整时序)
+- [技术栈](#技术栈)
+- [目录结构](#目录结构)
+- [快速开始](#快速开始)
+- [环境变量](#环境变量)
+- [API 总览（58 个端点）](#api-总览58-个端点)
+- [LLM 多供应商接入](#llm-多供应商接入)
+- [RAG 知识库检索](#rag-知识库检索)
+- [视觉与语音](#视觉与语音)
+- [数据模型](#数据模型)
+- [安全设计](#安全设计)
+- [可观测性](#可观测性)
+- [测试与脚本](#测试与脚本)
+- [部署](#部署)
+- [相关文档](#相关文档)
 
 ---
 
-## 1. 项目简介与总体架构
+## 功能地图
 
-后端为智能体驱动的火险分析服务：接收自然语言任务 → LangGraph 多智能体编排（数据查询 / GIS 分析 / 知识检索 / 报告生成 / 报告评审 / 人工审批）→ 报告落库；同时提供大屏数据、智能查询、知识库 RAG、视觉识别与语音合成 / 转写、系统管理等 API。
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                        Vue 3 前端（SPA）                      │
-│   大屏 / 智能查询 / 知识库 / Agent 中心 / 报告中心 / 系统管理   │
-└───────────────┬──────────────────────────┬───────────────────┘
-                │ REST（JSON 信封）          │ SSE（fetch 流 + Authorization 头）
-┌───────────────▼──────────────────────────▼───────────────────┐
-│                     FastAPI（/api/v1）                        │
-│  dashboard │ query │ rag │ agent │ reports │ admin │ auth │ vision │
-├──────────────────────────────────────────────────────────────┤
-│  services：data / query / rag                                  │
-│  agents  ：orchestrator（LangGraph 8 节点）                    │
-│  core    ：llm / llm_invoker / reranker / memory_store /      │
-│            mcp_client / observability / amd_directory         │
-├──────────────────────────────────────────────────────────────┤
-│  PostgreSQL + PostGIS（业务表 13 张 / 向量 pgvector）           │
-│  文件存储（知识库原件 KB_UPLOAD_DIR）/ 识别图片                  │
-└──────────────────────────────────────────────────────────────┘
-        │                    │                    │
-   阿里百炼 DashScope    AMD GPU Cloud     Ollama / LongCat / coarena
-   （LLM/Embedding/      （text/vision/      （本地或第三方 OpenAI 兼容；
-     Vision/ASR/TTS）      speech/ocr）        coarena 仅 LLM 每日免费额度）
-```
-
-**核心能力**：
-
-- **多智能体编排**：LangGraph `StateGraph` 8 节点，含并行 fan-out/join、反思重试、报告评审循环与 HITL 中断恢复；
-- **流式交付**：Agent 任务 SSE 节点级进度 + 报告增量；RAG 问答 SSE 打字机；
-- **五提供商 LLM**：统一 `llm_invoker` 重试 / 熔断 / 链式降级 / 规则兜底；
-- **AMD 四类能力**：大语言 / 视觉 / 语音合成 / 文档识别，管理端可一键切换；
-- **知识库**：四层 PDF 提取 + 中文切分 + 混合检索 + 重排 + Adaptive RAG + 文档全文与原件接口；
-- **可观测与质量**：Langfuse 链路追踪、golden set 回归评估、AgentGauntlet 红队故障注入。
+| 模块 | 入口路由 | 能力（实现位置） |
+| --- | --- | --- |
+| 智能查询 | `/api/v1/query` | 自然语言 → LLM 意图解析（history/predict/summary 三类）→ 参数化 SQL → 结构化结果 + 文字解读，历史按用户隔离去重回显（`app/services/query_service.py`） |
+| 多智能体协作 | `/api/v1/agent` | LangGraph 八节点 StateGraph 流水线，SSE 逐步推送思考流与报告正文，评审三态循环 ≤2 轮，HITL 审批三动作，Postgres 检查点断点续跑（`app/agents/orchestrator_agent.py`） |
+| RAG 知识库 | `/api/v1/rag` | 文档上传（txt/md/docx/pdf）→ OCR 兜底链 → 500/50 分块 → 百炼向量化 → pgvector 检索 → rerank 精排（失败降级 RRF）→ 流式问答（`app/services/rag_service.py`） |
+| 报告中心 | `/api/v1/reports` | 报告列表 / 详情 / 导出（md、html）/ 删除 / 独立生成，按用户隔离（`app/api/v1/routes/report.py`） |
+| 火情视觉识别 | `/api/v1/vision` | 上传图片 → qwen-vl 系列视觉模型识别火情 → 识别历史管理 → 原图回看（`app/api/v1/routes/media.py`） |
+| 语音能力 | `/api/v1/vision` | TTS 语音合成（qwen3-tts-flash）+ ASR 语音识别（qwen3-asr-flash），供应商可切换 aliyun/amd |
+| GIS 数据服务 | `/api/v1/dashboard` | 历史火点 / 预测火险 / 区域边界 / 应急资源四类 GeoJSON 供前端地图渲染，大屏汇总统计（`app/services/data_service.py`） |
+| 系统管理 | `/api/v1/admin` | 系统状态体检、模型能力矩阵与熔断器视图、运行时配置热更新（密钥脱敏回显）、连接测试、日志、用户管理、百炼模型目录与配额（`app/api/v1/routes/admin.py`） |
+| 认证与会话 | `/api/v1/auth` | 注册 / 登录（节流防护）/ 登出（token_version 吊销）/ 资料修改 / 改密（`app/core/security.py`、`app/core/session.py`、`app/core/ratelimit.py`） |
 
 ---
 
-## 2. 技术栈
+## 总体架构
 
-| 类别 | 依赖 | 版本 | 用途 |
-| ---- | ---- | ---- | ---- |
-| Web 框架 | FastAPI | 0.115.0 | 路由 / 依赖注入 / 自动文档 |
-| ASGI | uvicorn | — | 生产运行 |
-| ORM | SQLAlchemy | 2.0.35 | 模型与会话 |
-| 空间扩展 | GeoAlchemy2 | 0.15.1 | PostGIS 几何字段 |
-| 数据库 | PostgreSQL + PostGIS | 16 / 3.x | 业务数据与空间数据 |
-| 向量 | pgvector | 0.3.6 | 知识库分片向量 |
-| 驱动 | psycopg[binary] | 3.3.6 | PostgreSQL 连接 |
-| 编排 | langgraph | 0.2.64 | StateGraph / interrupt / checkpointer |
-| LLM 框架 | langchain | 0.3.17 | Prompt / 工具 / 回调 |
-| OpenAI 兼容 | langchain-openai | 0.3.0 | AMD / LongCat / Ollama / coarena |
-| 百炼 SDK | dashscope | 1.27.7 | 百炼 LLM / Embedding / ASR / TTS |
-| 检查点 | langgraph-checkpoint-postgres | 2.0.15 | PostgresSaver（降级 MemorySaver） |
-| PDF 提取 | pdfplumber / pypdf / PyMuPDF | — | 三层文本提取 |
-| OCR | rapidocr-onnxruntime | — | 本地 OCR 兜底 |
-| 观测 | langfuse | 4.15.4 | LLM 链路追踪 |
-| MCP | mcp / langchain-mcp-adapters | 2.2.0 / 0.2.0 | 高德天气工具（stdio） |
-| 测试 | pytest | 9.1.1 | 回归评估 |
+系统分五层：路由层（薄壳）、编排层（LangGraph + Agent）、服务层（业务逻辑）、数据层（ORM + 仓储）、横切层（配置/LLM/安全/观测）。所有 LLM 调用必须经统一调用层 `llm_invoker`，熔断与降级才能全局生效。
 
-> `requirements.txt` 环境同步于 2026-10-02；AgentGauntlet 为本地评测包，不列入部署依赖。
+```mermaid
+flowchart TB
+    FE["前端 Vue 3 + OpenLayers<br/>fire_agent_front"] -->|"HTTP / SSE"| NGINX["Nginx 反代<br/>/api 转发 · SSE 关缓冲<br/>/tianditu 去Referer"]
+
+    NGINX --> API["FastAPI app/main.py<br/>:8000"]
+
+    subgraph L1["路由层 · app/api/v1/routes/ · 8 组薄壳"]
+        R1[auth] --- R2[dashboard] --- R3[query] --- R4[rag]
+        R5[agent] --- R6[reports] --- R7[vision/media] --- R8[admin]
+    end
+
+    subgraph L2["编排层"]
+        ORCH["OrchestratorAgent<br/>LangGraph StateGraph<br/>app/agents/orchestrator_agent.py"]
+        A1[DataAgent] --- A2[GisAgent] --- A3[RagAgent] --- A4[ReportAgent] --- A5[ReviewAgent]
+        WF["app/workflows/agent_workflow.py<br/>流式执行 + SSE 帧发射"]
+        ORCH --> A1 & A2 & A3 & A4 & A5
+    end
+
+    subgraph L3["服务层 · app/services/"]
+        S1[QueryService<br/>意图→SQL→解读] --- S2[RagService<br/>分块/检索/问答] --- S3[DataService<br/>GIS 取证出口]
+    end
+
+    subgraph L4["数据层"]
+        REPO["app/repositories/<br/>fire / report 仓储"] --- ORM["app/models/ · 13 张表<br/>SQLAlchemy ORM"]
+        PG[("PostgreSQL 16<br/>+ PostGIS 3.4<br/>+ pgvector")]
+        ORM --> PG
+    end
+
+    subgraph L5["横切层 · app/core/"]
+        C1[config] --- C2[security/session] --- C3[ratelimit/redact]
+        C4["llm.py + llm_invoker.py<br/>5 供应商×6 能力<br/>重试+熔断+降级链"] --- C5[checkpointer<br/>PostgresSaver] --- C6[observability<br/>Langfuse] --- C7[mcp_client] --- C8[reranker/memory_store/uploads]
+    end
+
+    API --> L1
+    R5 --> WF --> ORCH
+    R3 --> S1
+    R4 --> S2
+    R1 & R8 --> C2 & C3
+    A1 & A2 --> S3 --> REPO
+    A3 --> S2
+    A1 & A2 & A3 & A4 & A5 -.->|"唯一出口"| C4
+    ORCH --> C5
+```
+
+**分层铁律**（违反即破坏可靠性设计）：
+
+1. 路由层不写 SQL、不拼提示词；服务层不感知 HTTP；Agent 不直接开 DB 会话。
+2. 所有 LLM 调用必须经 `llm_invoker`，禁止直连供应商 SDK——这是熔断、重试、降级链、token 记账生效的前提。
+3. 所有出向日志经 `redact` 脱敏；所有配置回显走 `mask_secret`。
+4. 并行节点只返回 delta（`steps` / `knowledge_results` 用 `operator.add` reducer），禁止返回全量列表，防止并行写冲突。
 
 ---
 
-## 3. 项目结构
+## 多智能体工作流
 
+`OrchestratorAgent` 用 LangGraph `StateGraph` 装配 **八个节点**。`parse_task` 用 LLM 结构化产出执行计划（`TaskPlan`），后续节点按计划执行或跳过（跳过 = no-op 节点，保住 join 屏障正确性）。
+
+```mermaid
+flowchart TB
+    START(("开始")) --> PARSE["① parse_task<br/>LLM 结构化拆解 → TaskPlan"]
+    PARSE --> ROUTE{"条件路由<br/>读 parsed_intent.plan"}
+
+    ROUTE -->|"plan 含 query_data"| QD["② query_data<br/>DataAgent·历史/预测检索"]
+    ROUTE -->|"plan 含 retrieve_knowledge"| RK["② retrieve_knowledge<br/>RagAgent·向量检索+精排"]
+    ROUTE -->|"两者都不含"| JOIN
+
+    QD --> JOIN["④ join 汇聚屏障"]
+    RK --> JOIN
+    JOIN --> GIS{"⑤ analyze_gis<br/>计划含 GIS 分析？"}
+    GIS -->|"是"| GISEX["GisAgent·空间取证<br/>PostGIS 缓冲区/统计"]
+    GIS -->|"否（no-op）"| GR
+    GISEX --> GR["⑥ generate_report<br/>ReportAgent·流式生成<br/>思考流+正文逐字推送"]
+    GR --> REV{"⑦ review_report<br/>低温度评审+硬护栏"}
+    REV -->|"✅ 0 问题：通过"| GATE
+    REV -->|"⚠️ 有问题且轮次<2<br/>带意见退回"| GR
+    REV -->|"评审自身失败<br/>degraded 转人工"| GATE
+    GATE["⑧ approval_gate<br/>LangGraph interrupt 暂停<br/>HITL 等待人工决策"]
+    GATE -->|"approve 通过"| DONE(("报告定稿"))
+    GATE -->|"edit 直接定稿<br/>以编辑内容为准"| DONE
+    GATE -->|"reject 带反馈重写<br/>revisions 清零"| GR
+
+    style PARSE fill:#e8f4fd,stroke:#2196f3
+    style QD fill:#e8f8ee,stroke:#4caf50
+    style RK fill:#e8f8ee,stroke:#4caf50
+    style GATE fill:#fff7e6,stroke:#ff9800
+    style DONE fill:#e8f8ee,stroke:#4caf50
 ```
+
+**三条循环与三态语义**：
+
+| 机制 | 规则 | 失败语义 |
+| --- | --- | --- |
+| 评审循环 | `review_report` 用低温度 LLM + `ReviewVerdict` 硬护栏评审；不通过带 `issues`/`suggestion` 退回 `generate_report` 重写，**最多 2 轮**（`revisions` 计数） | 超 2 轮 → 携带最新评审意见强制进入审批 |
+| 评审三态 | 0 问题 = 通过；有问题且轮次 <2 = 退回；**评审自身调用失败 = degraded，不阻塞流水线，转人工** | 评审失败不是系统失败 |
+| 审批三动作 | `approve` 通过定稿；`edit` 用户编辑后的内容**直接定稿**；`reject` 带 `rejection_feedback` 重写，且 `revisions` 清零重新计数 | `AGENT_REQUIRE_APPROVAL=False` 时闸口直通 |
+| 反思重试 | `query_data` 结果为空时 LLM 反思放宽参数（年/月/州市/视图）重查，最多 2 轮 | 仍为空 → 报告如实说明数据缺口 |
+
+并发防冲突约定：`steps` / `knowledge_results` 使用 `operator.add` reducer，并行波次节点（query_data ∥ retrieve_knowledge，等深并行）只返回 delta；`status` 键仅由 `parse_task`（"parsed"）与 `generate_report`/`approval_gate`（"completed"）写入；条件路由只读 `parsed_intent.plan`，不读 `status`。
+
+---
+
+## 一次任务的完整时序
+
+从用户点「开始任务」到报告定稿的完整消息流（含 SSE 帧协议与断点续跑）：
+
+```mermaid
+sequenceDiagram
+    participant U as 用户(前端)
+    participant API as FastAPI /api/v1/agent
+    participant G as LangGraph 图
+    participant L as llm_invoker(熔断/降级)
+    participant DB as PostgreSQL(业务+检查点)
+
+    U->>API: POST /tasks {query}
+    API->>DB: 建 agent_tasks 行(status=running) + thread_id
+    API->>G: astream(thread_id, config)
+    Note over G: PostgresSaver 逐节点落检查点
+    G->>L: parse_task 结构化
+    L-->>G: TaskPlan
+    par 思考流
+        G-->>API: step/think 帧(思考流按任务累积全部轮次)
+    and 并行取证
+        G->>L: query_data ∥ retrieve_knowledge(等深并行)
+        L-->>G: data_results / knowledge_results(delta)
+    end
+    G->>G: join → analyze_gis(按计划) → generate_report
+    G-->>API: report_delta 帧(正文逐字) + report_snapshot
+    G->>G: review_report 三态
+    alt 通过或 degraded
+        G->>DB: interrupt 落盘(awaiting_approval)
+    else 退回
+        G->>G: 重写 ≤2 轮
+    end
+    G-->>API: approval 帧(前端弹出审批面板)
+    API-->>U: SSE 推送 + : ping 心跳(15s)
+    U->>API: POST /tasks/{id}/resume {approve|edit|reject}
+    API->>G: Command(resume=decision) 从检查点续跑
+    G-->>API: report/error 帧
+    API->>DB: 终态落库 + analysis_reports 归档
+    Note over API,DB: 连接中断→孤儿任务清扫线程标记 abandoned<br/>重连→GET /tasks/{id}/stream 从检查点重放
+```
+
+SSE 帧协议（`data: {"type": ..., ...}`，事件间以空行分隔）：
+
+| 帧类型 | 时机 | 载荷要点 |
+| --- | --- | --- |
+| `step` | 每个节点开始/结束 | step_name、status、output 摘要 |
+| `think` | 报告生成思考流增量 | delta 文本；思考流**按任务累积全部轮次** |
+| `think_reset` | 重写轮开始 | 前端清空当前思考面板 |
+| `report_delta` | 报告正文增量 | delta 文本（`LLM_STREAM_ENABLED=True`） |
+| `report_snapshot` | 阶段性全量 | 整段正文（重连/校对用） |
+| `approval` | 抵达审批闸口 | 报告草稿 + 评审意见，前端渲染审批面板 |
+| `report` | 定稿 | 最终 markdown + 元数据 |
+| `error` | 节点失败 | 错误消息 + 阶段；正文 ≥600 字时采纳部分稿 |
+| `: ping` | 每 15s | 注释行心跳，防反代空闲断连 |
+
+---
+
+## 技术栈
+
+| 层 | 技术 | 版本/说明 |
+| --- | --- | --- |
+| Web 框架 | FastAPI + Uvicorn | Pydantic v2 设置管理，SSE 用 `StreamingResponse` |
+| 智能体编排 | LangGraph | `StateGraph` 八节点 + `interrupt` HITL + `PostgresSaver` 检查点 |
+| LLM 接入 | OpenAI 兼容协议 | 5 供应商：aliyun（百炼）/ amd / ollama / longcat / coarena |
+| 数据库 | PostgreSQL 16 | PostGIS 3.4（SRID 4326 空间查询）+ pgvector（RAG 向量） |
+| ORM / 迁移 | SQLAlchemy + Alembic | 启动期 `ensure_columns` 自愈兜底 |
+| 认证 | bcrypt + JWT (HS256) | `token_version` 吊销 + 15h 滑动会话 |
+| 空间数据 | GeoAlchemy2 / shapely | 火点、边界、缓冲区分析 |
+| 观测 | Langfuse（私有化，可选） | `LANGFUSE_ENABLED=False` 时降级纯日志 |
+| 工具化数据源 | MCP（高德天气只读 server，可选） | 失败自动降级跳过 |
+| 文档识别 | 本地 MinerU2.5-Pro → 云端增强 → RapidOCR | OCR 三级兜底 |
+
+## 目录结构
+
+```text
 fire_agent_back/
 ├── app/
-│   ├── main.py                     ← lifespan：create_all → 幂等补列 → 种子 admin/123456 →
-│   │                                  启动自愈（running 任务置 failed + 清理僵尸步骤）；CORS；8 路由挂载
-│   ├── core/
-│   │   ├── config.py               ← 全部配置项（VERSION = "1.0.1"）、REPORT_FOOTER
-│   │   ├── database.py             ← Engine / SessionLocal / get_db
-│   │   ├── security.py             ← JWT 签发与校验、密码哈希
-│   │   ├── llm.py                  ← get_llm / get_embedding / get_vision_llm /
-│   │   │                              transcribe_audio / synthesize_speech / amd_ocr_pdf
-│   │   ├── llm_invoker.py          ← 重试（1s/2s/4s）×3、熔断（3 次/60s）、Provider 链降级、审计
-│   │   ├── reranker.py             ← qwen3-rerank，失败降级 RRF
-│   │   ├── memory_store.py         ← PostgresStore 偏好记忆（降级禁用）
-│   │   ├── mcp_client.py           ← MCP 懒加载 + get_weather_for_city
-│   │   ├── observability.py        ← Langfuse CallbackHandler
-│   │   └── amd_directory.py        ← AMD tokenfactory 实时目录抓取
-│   ├── api/v1/routes/
-│   │   ├── dashboard.py            ← 大屏数据
-│   │   ├── query.py                ← 智能查询
-│   │   ├── rag.py                  ← 知识库
-│   │   ├── agent.py                ← Agent 任务 / SSE / 能力 / 状态
-│   │   ├── report.py               ← 报告中心
-│   │   ├── admin.py                ← 系统管理（内置模型目录与额度快照）
-│   │   ├── auth.py                 ← 注册 / 登录 / 个人信息
-│   │   └── media.py                ← 视觉识别 / 语音（挂载前缀 /api/v1/vision）
-│   ├── agents/
-│   │   ├── orchestrator_agent.py   ← LangGraph 编排（8 节点 + 兜底节点 + 图构建）
-│   │   ├── data_agent.py           ← DataAgent：数据查询节点
-│   │   ├── gis_agent.py            ← GisAgent：空间分析节点
-│   │   ├── rag_agent.py            ← RagAgent：知识检索节点
-│   │   └── report_agent.py         ← ReportAgent：报告生成 / 评审
-│   ├── services/
-│   │   ├── data_service.py         ← 大屏数据查询（封装 FireRepository）
-│   │   ├── query_service.py        ← 意图解析（llm / keyword）与执行器
-│   │   └── rag_service.py          ← 文档上传 / 提取 / 切分 / 检索 / 重排 / 生成
-│   ├── models/                     ← 13 张业务表
-│   ├── schemas/                    ← Pydantic（admin / agent / common / dashboard / query / rag / report / user）
-│   ├── repositories/               ← fire_repository / report_repository
-│   └── utils/                      ← 通用工具
-├── mcp_server/weather_server.py    ← FastMCP stdio：高德 geo → adcode → weather
-├── scripts/
-│   ├── init_db.py                  ← 建表 + 种子
-│   ├── import_fire_points.py / import_predict_risks.py / import_region_boundaries.py
-│   ├── run_all_imports.py
-│   ├── eval_regression.py          ← golden set 回归评估
-│   └── golden_set.json             ← 评估用例
-├── migrations/                     ← SQL 迁移脚本
-├── sql/public.sql                  ← 初始化 SQL
-├── docker-compose.yml              ← db / backend / frontend（+ 可选 langfuse profile）
+│   ├── main.py                 # FastAPI 入口：lifespan 四步启动 + 中间件栈 + 8 组路由注册
+│   ├── core/                   # 横切层
+│   │   ├── config.py           #   Pydantic Settings 全部配置项（.env 覆盖）
+│   │   ├── database.py         #   engine/SessionLocal/get_db
+│   │   ├── security.py         #   bcrypt 哈希 / JWT 签发校验 / token_version / get_current_user
+│   │   ├── session.py          #   15h 滑动会话中间件（X-Token-Refresh 重签）+ 生产启动自检
+│   │   ├── ratelimit.py        #   登录节流：IP+用户名 5min/5 次锁 15min，同 IP 每窗口 20 账号
+│   │   ├── llm.py              #   供应商注册表 + 能力矩阵 + 熔断器
+│   │   ├── llm_invoker.py      #   统一调用层：超时/重试/熔断/降级链/记账/流式
+│   │   ├── checkpointer.py     #   PostgresSaver 检查点（HITL 断点续跑）
+│   │   ├── redact.py           #   日志脱敏 + mask_secret
+│   │   ├── uploads.py          #   上传白名单校验（扩展名+魔数+大小）
+│   │   ├── reranker.py         #   DashScope text-rerank，失败降级 RRF
+│   │   ├── memory_store.py     #   用户偏好长期记忆（PostgresStore）
+│   │   ├── observability.py    #   Langfuse 私有化观测
+│   │   ├── mcp_client.py       #   MCP 工具化数据源（高德天气）
+│   │   ├── report_channels.py  #   报告推送通道
+│   │   ├── amd_directory.py / bailian_directory.py / bailian_quota_data.py  # 模型目录与配额
+│   ├── agents/                 # 编排层：orchestrator_agent + data/gis/rag/report 五 Agent
+│   ├── workflows/              # agent_workflow：图装配 + SSE 帧发射 + 孤儿清扫
+│   ├── services/               # query_service / rag_service / data_service
+│   ├── repositories/           # fire_repository / report_repository
+│   ├── models/                 # 13 张表 ORM
+│   ├── schemas/                # Pydantic 请求/响应模型
+│   ├── api/v1/routes/          # 8 组路由：auth/dashboard/query/rag/agent/report/admin/media
+│   └── utils/                  # risk_level（后端五级判定）/ geojson
+├── scripts/                    # 数据导入与运维脚本（见「测试与脚本」）
+├── tests/                      # pytest 8 项回归
+├── docs/                       # 毕业论文主册/后端分册
+├── alembic/                    # 数据库迁移
+├── docker-compose.yml          # db + backend + frontend（可选 --profile observability 挂 Langfuse）
 ├── Dockerfile
-├── requirements.txt
-└── .env.example
+├── init_db.py                  # 兼容入口 → scripts/init_db.py
+└── requirements.txt
 ```
 
----
+## 快速开始
 
-## 4. 数据模型
-
-共 **13 张业务表**：
-
-| # | 表 | 说明 |
-| - | -- | ---- |
-| 1 | `users` | 用户（username / email / password_hash / role：admin \| user） |
-| 2 | `fire_points` | 历史火点（经纬度 / 亮度 / 置信度 / 时间 / 省份州市县） |
-| 3 | `fire_risks` | 预测火险（Year / Month / Day / City / Final_Fire_Index / Pred_Fire_Count / Risk_Score / Pred_Fire_Risk） |
-| 4 | `regions` | 行政区划边界（PostGIS Geometry，州市 / 县） |
-| 5 | `resources` | 应急资源（队伍 / 物资 / 位置） |
-| 6 | `agent_tasks` | Agent 任务（status / query / parsed_intent / report_id / llm_provider / llm_model / llm_tokens / llm_degraded / user_id / 时间） |
-| 7 | `agent_task_steps` | 任务步骤（step_name / status / input_payload / output_payload / 时间，按 `(task_id, step_name)` 增量落库；output 含 summary / thinking / thinking_rounds / review_status 等） |
-| 8 | `analysis_reports` | 报告（report_type / title / content / summary / llm_provider / llm_model / llm_tokens / llm_degraded / user_id / 软删标记） |
-| 9 | `kb_documents` | 知识库文档（filename / file_type / file_path / category / chunk_count / user_id） |
-| 10 | `kb_chunks` | 文档分片（content / embedding / 序号） |
-| 11 | `query_history` | 查询历史（query / result JSON / 同用户同文本去重） |
-| 12 | `rag_history` | 问答历史（query / answer / sources / result JSON） |
-| 13 | `vision_history` | 火情识别记录（图片路径 / 结果 Markdown / 时间） |
-
----
-
-## 5. API 总览
-
-统一前缀 `/api/v1`；**除 `/`、`/health`、`/auth/login`、`/auth/register`、`/dashboard/summary` 外均需 `Authorization: Bearer <JWT>`**。`/dashboard/summary` 是唯一刻意匿名的业务端点（登录页/门户未登录时要展示真实统计，只回聚合计数，不含逐条数据）；鉴权口径由 `scripts/check_auth_coverage.py` 静态校验，62 条路由必须逐条显式声明，新增端点漏声明会直接失败。
-
-### 5.1 大屏数据（`/dashboard`）
-
-| 方法 | 路径 | 说明 |
-| ---- | ---- | ---- |
-| GET | `/dashboard/history-fires` | 历史火点（支持 limit / 时间 / 区域过滤，默认上限 5000） |
-| GET | `/dashboard/predict-risks` | 预测火险（逐日 / 逐月，按 Year-Month-Day 过滤） |
-| GET | `/dashboard/summary` | 数据汇总统计 |
-
-### 5.2 智能查询（`/query`）
-
-| 方法 | 路径 | 说明 |
-| ---- | ---- | ---- |
-| POST | `/query/parse` | 仅解析意图，不执行查询 |
-| POST | `/query/execute` | 解析 + 执行 + 落库（同用户同文本去重） |
-| GET | `/query/history` | 查询历史（按用户隔离） |
-| GET | `/query/history/{history_id}` | 历史详情（回显完整 result） |
-| DELETE | `/query/history` | 清空历史 |
-| DELETE | `/query/history/{history_id}` | 删除单条 |
-
-### 5.3 知识库（`/rag`）
-
-| 方法 | 路径 | 说明 |
-| ---- | ---- | ---- |
-| POST | `/rag/ask` | RAG 问答（Adaptive，落库） |
-| POST | `/rag/ask/stream` | RAG 流式问答（SSE：`meta` → `delta` → `done`，半截不落库） |
-| GET | `/rag/history` | 问答历史 |
-| GET | `/rag/history/{history_id}` | 问答详情 |
-| DELETE | `/rag/history` | 清空 |
-| DELETE | `/rag/history/{history_id}` | 删除单条 |
-| POST | `/rag/documents` | 上传文档（FormData：file + category） |
-| GET | `/rag/documents` | 文档列表（含 file_type / chunk_count） |
-| GET | `/rag/documents/{doc_id}/content` | 文档全文（分片拼接，仅本人 / admin） |
-| GET | `/rag/documents/{doc_id}/file` | 文档原件（FileResponse，RFC 5987 中文名，inline） |
-| DELETE | `/rag/documents/{doc_id}` | 删除文档（级联分片） |
-
-### 5.4 Agent 协作（`/agent`）
-
-| 方法 | 路径 | 说明 |
-| ---- | ---- | ---- |
-| GET | `/agent/tasks` | 任务列表（用户隔离 / admin 全量，limit 50，附报告模型与 `progress`/`elapsed_seconds`/`total_tokens`） |
-| GET | `/agent/tasks/{task_id}` | 任务详情（steps + report + llm_used + 审计 + `elapsed_seconds` / `total_tokens`，无值时为 `null`） |
-| DELETE | `/agent/tasks/{task_id}` | 删除任务（级联步骤） |
-| POST | `/agent/tasks` | 创建任务（立即返回 task_id，后台执行） |
-| POST | `/agent/tasks/{task_id}/resume` | 审批恢复（approve / edit / reject）；闸口未就绪 / 重复提交返回 **409 + 语义化 code**：`approval_not_ready` / `already_resumed` / `approval_busy` / `task_finished` / `checkpoint_unavailable`（checkpoint 降级 MemorySaver 时拒绝）/ `task_busy`（同任务恢复并发锁） |
-| GET | `/agent/tasks/{task_id}/stream` | SSE（`Authorization` 头鉴权，**token 不进 URL**）：`report_snapshot`（重连首帧，补齐本轮已产出正文/思考）/ `step` / `report_think`（带 `run`）/ `think_reset`（复读截断）/ `approval` / `report_delta` / `report` / `error` |
-| GET | `/agent/capabilities` | 系统能力清单（真实运行态） |
-| GET | `/agent/status` | 6 个 Agent 状态（含 Reviewer） |
-
-### 5.5 报告中心（`/reports`）
-
-| 方法 | 路径 | 说明 |
-| ---- | ---- | ---- |
-| GET | `/reports/list` | 报告列表（page / page_size / report_type） |
-| GET | `/reports/{report_id}` | 报告详情 |
-| POST | `/reports/generate` | 直接生成报告（不经过 Agent 编排） |
-| DELETE | `/reports/{report_id}` | 删除（用户软删 / 管理员全局软删） |
-| GET | `/reports/export/{report_id}` | 导出（`format=md\|html`） |
-
-### 5.6 系统管理（`/admin`，仅 admin）
-
-| 方法 | 路径 | 说明 |
-| ---- | ---- | ---- |
-| GET | `/admin/config` | 配置读取（API Key 脱敏 `key[:3] + "****" + key[-3:]`） |
-| POST | `/admin/config` | 配置保存（写 `.env` + `setattr` 热生效，跳过脱敏值） |
-| POST | `/admin/test/db` | 数据库连接测试 |
-| POST | `/admin/test/llm` | LLM 真实 invoke 测试 |
-| GET | `/admin/llm/models?provider=` | 模型目录（`aliyun\|amd\|ollama\|longcat`） |
-| GET | `/admin/bailian/quota` | 百炼免费额度快照 |
-| GET | `/admin/status` | 系统状态（DB / LLM / 模型 / 6 个 Agent） |
-| GET | `/admin/logs?limit=` | 系统日志（环形缓冲 200） |
-| GET | `/admin/users` | 用户列表 |
-| PUT | `/admin/users/{user_id}/role` | 修改角色（防自改） |
-| DELETE | `/admin/users/{user_id}` | 删除用户（防自删，连同其任务/报告/文档/历史一并清理） |
-
-### 5.7 认证（`/auth`）
-
-| 方法 | 路径 | 说明 |
-| ---- | ---- | ---- |
-| POST | `/auth/register` | 注册即登录 |
-| POST | `/auth/login` | 登录，返回 `access_token` + `user` |
-| GET | `/auth/me` | 当前用户 |
-| PUT | `/auth/me` | 修改邮箱 |
-| PUT | `/auth/me/password` | 修改密码（旧密码校验，改密后吊销旧 token） |
-
-- **15 小时滑动会话**：`exp = iat + 15h`；每个已认证请求的响应会带 `X-Token-Refresh`（CORS `expose_headers` 暴露），前端在确有用户活动时替换本地 token —— 连续 15 小时无操作才需重登，期间有操作即重新计时；
-- **吊销**：`users.token_version`（token 内 `tv`）不匹配即失效；无 `tv` 的旧 token 视为 0，部署不强制全员掉线。
-
-### 5.8 视觉与语音（`/vision`）
-
-| 方法 | 路径 | 说明 |
-| ---- | ---- | ---- |
-| POST | `/vision/analyze` | 火情图片识别（视觉模型，落库） |
-| GET | `/vision/history` | 识别历史 |
-| GET | `/vision/history/{rec_id}` | 识别记录 |
-| DELETE | `/vision/history/{rec_id}` | 删除记录 |
-| GET | `/vision/image/{rec_id}` | 识别图片（鉴权二进制流） |
-| POST | `/vision/audio/transcriptions` | 语音转写（ASR，wav 上传） |
-| POST | `/vision/audio/speech` | 语音合成（TTS，返回音频二进制） |
-
-### 5.9 服务信息
-
-| 方法 | 路径 | 说明 |
-| ---- | ---- | ---- |
-| GET | `/` | 服务信息（名称 / 版本 / 文档地址；生产 `ENV=production` 时 `/docs`、`/redoc` 关闭） |
-| GET | `/health` | 健康检查 |
-
----
-
-## 6. Agent 编排
-
-### 6.1 图结构
-
-```
-                    ┌─────────────┐
-                    │ parse_task  │  意图解析 → TaskPlan（子任务清单）
-                    └──────┬──────┘
-              ┌────────────┴────────────┐
-              ▼                         ▼
-      ┌──────────────┐         ┌────────────────────┐
-      │  query_data  │         │ retrieve_knowledge │
-      └──────┬───────┘         └─────────┬──────────┘
-             ▼                           │
-      ┌──────────────┐                   │
-      │ analyze_gis  │                   │
-      └──────┬───────┘                   │
-             └────────────┬──────────────┘
-                          ▼
-                     ┌─────────┐
-                     │  join   │  合并并行分支
-                     └────┬────┘
-                          ▼
-                 ┌─────────────────┐
-                 │ generate_report │  评审意见注入 / 天气 / 偏好 / 流式增量
-                 └────────┬────────┘
-                          ▼
-                 ┌─────────────────┐
-                 │  review_report  │  低温度评审 + 硬护栏，≤2 轮
-                 └────────┬────────┘
-                          ▼
-                 ┌─────────────────┐
-                 │  approval_gate  │  interrupt() 人工审批
-                 └────────┬────────┘
-                          ▼
-                         END
-```
-
-- **8 个节点**：`parse_task`、`query_data`、`analyze_gis`、`retrieve_knowledge`、`join`、`generate_report`、`review_report`、`approval_gate`（前端流水线按 7 步展示：任务解析 / 数据查询 / GIS 分析 / 知识检索 / 报告生成 / 质量评审 / 人工审核——`join` 为无 UI 的汇聚节点；待审批 6/7、定稿 7/7）。
-- **并行**：`query_data → analyze_gis` 与 `retrieve_knowledge` fan-out，`join` 汇聚；plan 未包含 GIS 时 `analyze_gis` 为 no-op。
-- **反思**：`parse_task` 可产出 `QueryRetryPlan`，最多 2 轮改写重查。
-- **评审三态**：`review_report` 使用低温度 LLM + 硬护栏（≥800 字、必备章节、真实数据），
-  - `passed`：评审成功且未发现问题 → 进审批；
-  - `returned`：评审给出具体问题 → 退回重写，**最多 2 轮**，达上限转人工（`forced`，`review_status=degraded`）；
-  - `degraded`：评审自身失败（LLM 异常 / 解析失败 / 判不通过却无具体问题）→ **不退回**，报告直接进人工审核（`review_status=degraded` + `degraded_reason`，步骤不置 failed）。
-  - 评审结论写入步骤 output 的 `review_status` 字段，前端按三态着色（退回红、降级警告色）。
-- **两轮思考**：`generate_report` 流式输出内置复读检测（逐字 + bigram 近似簇 × 频次 + 后缀块），思考命中复读/超限 → 截断到句子边界（`think_reset` 帧通知前端丢弃重复尾巴）→ **立即发起第二轮**（run+1，提示词注入截断摘要并禁止复述；预算第一轮 6k/150s、第二轮 12k/180s），最多 2 轮；思考按 `thinking_rounds` 分轮落库。
-- **HITL**：`approval_gate` 通过 `langgraph.types.interrupt()` 暂停，`resume` 三动作：
-  - `approve`：草稿直接定稿；
-  - `edit`：以编辑稿（`content`）定稿；
-  - `reject`：携带 `comment` 重新生成。
-  - `resume` 前置校验失败返回 409 + 语义化 `detail.code`（见 §5.4），闸口未挂起时不再静默放行。
-- **兜底**：无 LLM 时使用 `_make_fallback_nodes` 模板节点（评审直接通过），保证任务可完成。
-
-### 6.2 任务状态机
-
-```
-running → awaiting_approval → running → completed
-                                   └──→ failed
-```
-
-- 任务创建后立即返回 `task_id`，后台 `_spawn_task` 执行；`_bg_tasks` 持有引用防 GC。
-- 每次节点状态变化通过 `_upsert_step_row` 按 `(task_id, step_name)` 增量落库（running 预写 + 终态覆盖）。
-- `resume` 仅任务所有者 / admin 可调用，且必须处于 `awaiting_approval`。
-
-### 6.3 SSE 事件协议
-
-| 事件 `type` | 字段 | 说明 |
-| ----------- | ---- | ---- |
-| `report_snapshot` | `run` / `report` / `think` | **连接建立首帧**：当前轮次已产出的正文与思考副本（切页/刷新回来不丢已上屏内容；无产出时不发） |
-| `step` | `step.step` / `step.status` / `step.output` | 节点开始（running 预写行）/ 结束（completed / failed / skipped） |
-| `report_think` | `run` / `text` | 思考过程增量（`run` 为生成轮次，重写/第二轮递增） |
-| `think_reset` | `run` / `text` | 复读截断：前端把该轮实时思考替换为 `text`（截断版），随后 run+1 开新轮 |
-| `report_delta` | `run` / `text` | 报告增量（打字机） |
-| `approval` | `data` | 进入待审批，附任务详情（含草稿全文） |
-| `report` | `data` | 终态完整报告（含 steps） |
-| `error` | `message` | 执行错误 / 看门狗超时 |
-
-- 开连即回放历史步骤，并补一帧 `report_snapshot`（后端按任务+轮次在进程内保留增量副本，终态丢弃；因此流式途中切页/刷新回来不会丢已上屏内容）；
-- 鉴权走 `Authorization` 请求头（前端用 fetch 流而非 `EventSource`；token 放查询参数会落进 Nginx access log）；
-- 结束前等待 0.6s 以冲刷 `report_delta`；
-- 单连接最长 `_SSE_MAX_SECONDS = 1800` 秒，停滞看门狗 `_SSE_STALL_SECONDS = 600` 秒；
-- 响应头 `X-Accel-Buffering: no` 避免 Nginx 缓冲。
-- 前端消费：增量经 180ms 非响应式缓冲批量 flush（防长任务 O(n²) 重渲染）；`step` 事件即时处理；running 期间另有 4s 详情轮询兜底（SSE 丢事件时从 DB 恢复步骤与状态）。
-
----
-
-## 7. LLM 接入与降级
-
-### 7.1 五提供商
-
-| 提供商 | 配置 | 默认模型 | 说明 |
-| ------ | ---- | -------- | ---- |
-| 阿里百炼 | `LLM_API_KEY` / `LLM_API_BASE` | `qwen-plus` | LLM + Embedding + Vision + ASR + TTS 主路 |
-| AMD GPU Cloud | `AMD_API_KEY` / `AMD_API_BASE` | `DeepSeek-V4-Flash` | OpenAI 兼容；四类能力目录 |
-| Ollama | `OLLAMA_API_BASE` | `qwen2.5:7b` | 本地部署 |
-| LongCat | `LONGCAT_API_KEY` / `LONGCAT_API_BASE` | `LongCat-2.5-Preview` | OpenAI 兼容；静态目录 + `/models` 校验 |
-| coarena | `COARENA_API_KEY` / `COARENA_API_BASE` | `gemini-3-8-flash` | OpenAI 兼容（仅 LLM）；账号级每日免费名单，目录免 Key 实时拉取 |
-
-`ACTIVE_LLM_PROVIDER=aliyun|amd|ollama|longcat|coarena` 决定主提供商。
-
-### 7.2 统一调用层 `llm_invoker`
-
-- **重试**：指数退避 1s / 2s / 4s，最多 3 次；
-- **熔断**：连续 3 次失败进入 60s 冷却（`_Breaker`，`breaker_status()` 对外暴露）；
-- **降级链**：激活提供商优先，其余按 `aliyun → amd → ollama → longcat → coarena` 顺序尝试；
-- **规则兜底**：全部失败时走关键词 / 模板逻辑，任务不失败；
-- **审计**：每次调用返回 `provider` / `model` / `tokens` / `degraded`，写入任务与报告。
-- 对外接口：`invoke_llm`、`invoke_structured`、`stream_llm`。
-
-### 7.3 能力路由
-
-| 能力 | 配置项 | 可选值 | 默认 | 降级策略 |
-| ---- | ------ | ------ | ---- | -------- |
-| 视觉识别 | `VISION_PROVIDER` / `VISION_MODEL` | `aliyun` / `amd` | `aliyun` / `qwen-vl-plus` | 按 `VISION_PROVIDER` 路由（模型名需与所选提供商匹配） |
-| 语音转写 | `ASR_MODEL` | — | `qwen3-asr-flash` | 百炼 data URI 上传 |
-| 语音合成 | `TTS_PROVIDER` / `TTS_MODEL` | `aliyun` / `amd` | `aliyun` / `qwen3-tts-flash` | 百炼失败自动 AMD OmniVoice `/audio/speech`（返回 wav） |
-| 文档 OCR | `OCR_PROVIDER` / `OCR_MODEL` | `local` / `amd` | `local` / `MinerU2.5-Pro` | AMD 优先，失败降级本地 RapidOCR |
-
-### 7.4 管理端模型目录
-
-- **百炼**：内置 `BAILIAN_FREE_MODELS`（5 大类 30+ 模型）+ 实时免费目录校验，`MODEL_CATEGORIES` / `BAILIAN_CONSOLE_URLS`；排序规则「免费优先 → 有效期长 → 当前使用 → 已验证」；
-- **AMD**：`app/core/amd_directory.py` 实时抓取 `developer.amd.com.cn` tokenfactory（bootstrap POST + templates GET + 逐卡 detail），能力 key `text/vision/speech/ocr`；tier 映射：`dedicated` / 无 badge → `paid`，`limited` → `limited_free`，`free` → `free`；无缓存，失败返回空列表；
-- **LongCat**：`LONGCAT_MODELS` 静态目录（`LongCat-2.5-Preview`、`LongCat-2.0`）+ `/models` 校验；
-- **Ollama**：仅 `/models` 列举。
-- 一键切换：`POST /admin/config` 写入 `.env` 并 `setattr` 热生效，无需重启。
-
----
-
-## 8. RAG 流水线
-
-```
-上传 → 提取 → 切分 → 向量化 → 入库
-                          │
-提问 → Adaptive 分类 ──────┼── 混合检索（向量 + 关键词）
-      （simple/complex）    │        └→ qwen3-rerank（失败降级 RRF）
-                          │
-                          └→ Prompt（引用编号）→ LLM → 答案 + 来源
-```
-
-- **四层 PDF 提取**（`_extract_pdf`）：pdfplumber → pypdf → PyMuPDF（fitz）→ OCR；乱码 / 扫描件自动判定；
-  - `OCR_PROVIDER=amd` 时优先 `amd_ocr_pdf`（逐页 PNG → `/ocr` → Markdown，模型 `MinerU2.5-Pro`）；
-  - 失败再降级本地 `_ocr_pdf`（RapidOCR）。
-- **切分**：`_chunk_text` 中文友好，chunk 500 / overlap 50（`KB_CHUNK_SIZE` / `KB_CHUNK_OVERLAP`）。
-- **检索**：`retrieve()` 返回 `items` / `matched_chunks` / `method`（`hybrid` / `keyword` / `none`，可带 `+rerank`）/ `reranked` / `keywords` / `vector_enabled`；`top_k` 默认 5。
-- **重排**：`qwen3-rerank`（`RERANK_ENABLED` / `RERANK_MODEL`），失败降级 RRF。
-- **Adaptive RAG**：`_classify_query_complexity` 判定 `simple` / `complex`；complex 最多 3 轮 LLM 改写重查。
-- **生成**：`_rag_prompt` 要求引用来源编号；`answer` 非流式、`answer_stream` 流式。
-- **流式协议**：`meta`（来源 / 检索方法）→ `delta`（增量）→ `done`（收尾）；半截内容不落库（线程桥接 `asyncio.Queue`）。
-- **文档阅读**：
-  - `GET /documents/{id}/content`：按分片顺序拼接全文；
-  - `GET /documents/{id}/file`：`FileResponse` + RFC 5987 中文文件名，`inline` 供前端内嵌预览。
-
----
-
-## 9. 记忆 · 工具 · 观测 · 评估 · 红队
-
-| 能力 | 实现 | 降级 |
-| ---- | ---- | ---- |
-| 偏好记忆 | `app/core/memory_store.py`，`PostgresStore`，namespace `("prefs", "user-{id}")`，key=`analysis`；`_PrefExtract` 抽取 cities / period；任务完成后沉淀，ReportAgent 注入 | 创建失败置 `_store_disabled`，不影响主流程 |
-| 检查点 | `PostgresSaver`（`langgraph-checkpoint-postgres`） | 失败降级 `MemorySaver` |
-| MCP 工具 | `app/core/mcp_client.py` 懒加载 `MultiServerMCPClient`（stdio `mcp_server.weather_server`）；`get_weather_for_city` 失败返回空串 | 无 MCP 时报告不注入天气 |
-| 观测 | `app/core/observability.py`：`build_callback_config(task_id, thread_id)` → Langfuse `CallbackHandler` | 未启用 / 无密钥返回 `None` |
-| 评估 | `scripts/golden_set.json` + `scripts/eval_regression.py`；`GET /agent/capabilities` 读取 golden cases 数量 | 无 LLM 时跳过 |
-| 红队 | `GAUNTLET_CHAOS` / `GAUNTLET_FAULTS_PATH` / `GAUNTLET_SEED` / `GAUNTLET_SYS_CANARY`；`_chaos_wrap` 故障注入，`_guard_canary_output` 输出金丝雀拦截 | 默认全关，生产无影响 |
-
----
-
-## 10. 启动与配置
-
-### 10.1 启动流程（lifespan）
-
-1. `Base.metadata.create_all` 建表；
-2. **幂等补列**：`kb_documents.user_id`、`analysis_reports.user_id / llm_provider / llm_model / llm_tokens / llm_degraded`、`agent_tasks.user_id`、`query_history.result`、`rag_history.result`；
-3. 种子管理员 `admin / 123456`（已存在则跳过）；
-4. **启动自愈**：
-   - `running` 任务统一标记 `failed`（提示「服务重启导致任务中断，请重新发起任务」）；
-   - 清理僵尸 `running` 步骤行；
-   - `awaiting_approval` 任务保留，可继续审批；
-5. 挂载 8 个路由；CORS 默认允许 `5173` / `4173`。
-
-> **运行期孤儿清扫**：首次派发任务 worker 时启动守护线程（每进程一次，启动宽限 45s、每 30s 扫描）——`running/pending` 且进程内无对应 worker 的任务（`uvicorn --reload` 热重启遗留）判 `failed` 并将 running 步骤行置 `skipped`，前端可从历史重试。
-
-### 10.2 本地启动
+### 方式一：Docker Compose（推荐）
 
 ```bash
-cd fire_agent_back
-conda create -n fire_agent_back python=3.11 -y
-conda activate fire_agent_back
+# 1. 准备环境变量（切勿提交 .env）
+cp .env.example .env    # 或手写；生产必须配 JWT_SECRET(≥32字节随机) 与 ADMIN_INIT_PASSWORD
+
+# 2. 一键起三服务：fire-agent-db(仅127.0.0.1:5432) / backend(127.0.0.1:8000) / frontend(8080:80)
+docker compose up -d
+
+# 3. 导入数据（首次）
+python scripts/run_all_imports.py
+```
+
+### 方式二：本地开发
+
+```bash
+# 1. Python 3.11+ 虚拟环境
+python -m venv .venv && .venv\Scripts\activate    # Windows
 pip install -r requirements.txt
 
-# 准备 .env（参考 .env.example）
-python scripts/init_db.py            # 建表 + 种子（或依赖 lifespan 自动建表）
-python scripts/run_all_imports.py    # 导入火点 / 预测 / 边界（可选）
+# 2. PostgreSQL 16 + PostGIS + pgvector 就绪后建库
+python scripts/init_db.py
 
+# 3. 启动
 uvicorn app.main:app --reload --port 8000
 ```
 
-访问：
-- Swagger：http://localhost:8000/docs
-- 健康检查：http://localhost:8000/health
+启动序列（`app/main.py` 的 `lifespan`）依次执行四步，全部幂等可重入：
 
-### 10.3 环境变量（默认值取自 `app/core/config.py`）
-
-| 变量 | 默认 | 说明 |
-| ---- | ---- | ---- |
-| `VERSION` | `1.0.1` | 服务版本 |
-| `ENV` | `development` | `development` / `production`；生产会关闭 `/docs`、`/redoc` 并启用密钥自检 |
-| `JWT_SECRET` | 空（示例留空） | **必须自备随机值**：`python -c "import secrets;print(secrets.token_urlsafe(48))"`；生产环境拒绝空 / <32 字节 / 仓库公开过的占位值，直接拒启 |
-| `ADMIN_INIT_PASSWORD` | 空 | 首次建库种子管理员口令；**生产为空则拒绝启动**，开发环境为空回退 `123456`（仅本地） |
-| `CORS_ORIGINS` | `["http://localhost:5173","http://localhost:4173"]` | JSON 数组，需含前端实际来源（SSE 与 Cookie 同源） |
-| `DATABASE_URL` | `postgresql://postgres:postgres@localhost:5432/fire_agent` | PostGIS 库 |
-| `AMAP_KEY` | 空 | 高德天气 / MCP |
-| `ACTIVE_LLM_PROVIDER` | `aliyun` | `aliyun` / `amd` / `ollama` / `longcat` |
-| `LLM_API_KEY` / `LLM_API_BASE` | 空 / 百炼默认 | 百炼 |
-| `LLM_MODEL` | `qwen-plus` | 主 LLM |
-| `EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash` | 恒定百炼 |
-| `VISION_PROVIDER` / `VISION_MODEL` | `aliyun` / `qwen-vl-plus` | 视觉识别 |
-| `ASR_MODEL` | `qwen3-asr-flash` | 语音转写 |
-| `TTS_PROVIDER` / `TTS_MODEL` | `aliyun` / `qwen3-tts-flash` | 语音合成 |
-| `OCR_PROVIDER` / `OCR_MODEL` | `local` / `MinerU2.5-Pro` | 文档 OCR（`local` / `amd`） |
-| `AMD_API_KEY` / `AMD_API_BASE` / `AMD_MODEL` | 空 / `https://developer.amd.com.cn/radeon/v1` / `DeepSeek-V4-Flash` | AMD GPU Cloud |
-| `OLLAMA_API_BASE` / `OLLAMA_MODEL` | `http://localhost:11434/v1` / `qwen2.5:7b` | Ollama |
-| `LONGCAT_API_KEY` / `LONGCAT_API_BASE` / `LONGCAT_MODEL` | 空 / `https://api.longcat.chat/openai` / `LongCat-2.5-Preview` | LongCat |
-| `QWEN3_8_*` | — | qwen3-8 时间窗开关 |
-| `KB_UPLOAD_DIR` | `data/knowledge_base` | 知识库原件目录 |
-| `KB_CHUNK_SIZE` / `KB_CHUNK_OVERLAP` | `500` / `50` | 切分 |
-| `KB_TOP_K` | `5` | 召回数 |
-| `RERANK_ENABLED` / `RERANK_MODEL` | 开 / `qwen3-rerank` | 重排 |
-| `AGENT_REQUIRE_APPROVAL` | 开 | HITL 审批开关 |
-| `LLM_STREAM_ENABLED` | 开 | 报告流式增量 |
-| `PREFERENCES_ENABLED` | 开 | 偏好记忆 |
-| `MCP_ENABLED` | 开 | MCP 天气工具 |
-| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST` | 空 | Langfuse |
-| `GAUNTLET_CHAOS` / `GAUNTLET_FAULTS_PATH` / `GAUNTLET_SEED` / `GAUNTLET_SYS_CANARY` | `False` / 空 / `42` / 空 | AgentGauntlet 红队 |
-| `REPORT_FOOTER` | 含系统名 / 开发者 / 邮箱 / 仓库 / 演示 / GitHub | 报告页脚 |
-
-> `.env.example` 覆盖核心项；`LONGCAT_*`、`OCR_*`、`GAUNTLET_*` 以上表为代码默认值为准，可直接在 `.env` 追加。
-
----
-
-## 11. Docker 部署
-
-```bash
-# 全栈（db + backend + frontend）
-docker compose up -d --build
-
-# 附带 Langfuse（可选 profile）
-docker compose --profile langfuse up -d --build
+```mermaid
+flowchart LR
+    A["① create_all<br/>建表(幂等)"] --> B["② ensure_columns<br/>旧库缺列自愈<br/>ALTER TABLE IF NOT EXISTS"]
+    B --> C["③ 种子管理员<br/>口令唯一来源 ADMIN_INIT_PASSWORD<br/>生产未配→拒绝启动<br/>开发未配→回退123456+警告"]
+    C --> D["④ 任务自愈<br/>running→failed(中断)<br/>awaiting_approval 不动(HITL可续)<br/>清理僵尸 running 步骤行"]
+    D --> E["服务就绪 :8000"]
 ```
 
-- `db`：PostGIS 镜像，持久化卷；
-- `backend`：`Dockerfile` 构建，依赖 `db` 健康检查，挂载 `data/`；
-- `frontend`：构建产物由 Nginx 托管，`/api` 反代 backend；
-- 生产部署务必在 `.env` 设置 `ENV=production` 并配置随机 `JWT_SECRET`（两者要同一次改完再重启，否则会拒启或让现有会话全部失效）、`ADMIN_INIT_PASSWORD`、数据库口令与 `CORS_ORIGINS` 白名单；SSE 需关闭代理缓冲。
+生产环境（`ENV=production`）另有三道关卡：模块导入期 `validate_security_config()` 校验 `JWT_SECRET` ≥32 字节且非模板占位值；`ADMIN_INIT_PASSWORD` 必填；`/docs`、`/redoc`、`/openapi.json` 全部关闭。
 
----
+## 环境变量
 
-## 12. 常见问题
+> 完整定义见 [app/core/config.py](app/core/config.py)。**本表只列变量名与非密默认值，任何密钥不入库不入文档**；`.env` 文件永不提交。
 
-| 问题 | 解决方案 |
-| ---- | -------- |
-| 启动报 `relation does not exist` | 执行 `python scripts/init_db.py`；lifespan 会自动 `create_all` 并补列 |
-| PostGIS 扩展缺失 | `CREATE EXTENSION postgis;` 后重跑迁移 / `sql/public.sql` |
-| LLM 全部失败 | 检查 `ACTIVE_LLM_PROVIDER` 与对应 Key；`/admin/test/llm` 真实 invoke；查看熔断状态 |
-| Agent 任务一直 running | 重启后会被自愈标记 failed；检查后台异常日志与 `agent_task_steps` |
-| 审批后无反应 | 任务须处于 `awaiting_approval`；`edit` 必须带 `content`，`reject` 必须带 `comment`；闸口未就绪 / 重复提交返回 409 + `detail.code`（`approval_not_ready` / `already_resumed` / `approval_busy` / `task_finished` / `checkpoint_unavailable` / `task_busy`），按提示重试或刷新 |
-| 评审显示「评审未完成 · 转人工确认」 | 评审 LLM 异常 / 解析失败 / 未给出具体问题时按 `review_status=degraded` 降级：不退回重写，报告直接转人工审核定稿 |
-| SSE 无进度 | Nginx 关闭 `proxy_buffering`，`proxy_read_timeout` 调大；确认请求带 `Authorization` 头（**不要再把 token 拼进 URL**）；断线重连会先收到 `report_snapshot` 补齐本轮已有内容 |
-| 知识库上传后无文本 | 查看四层提取日志；扫描件需配置 `OCR_PROVIDER=amd` 或本地 RapidOCR 依赖 |
-| 语音播报 402 / 欠费 | 百炼欠费会透传 code + message；可切 `TTS_PROVIDER=amd` |
-| 报告为空 / 被评审打回 | 评审护栏要求 ≥800 字、必备章节、真实数据；最多 2 轮后强制放行 |
-| CORS 报错 | 在 `CORS_ORIGINS` 中加入前端地址（默认 5173 / 4173） |
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `ENV` | `development` | `production` 触发启动自检、关 API 文档 |
+| `JWT_SECRET` | `""`（空） | JWT 签名密钥；生产必填 ≥32 字节强随机 |
+| `JWT_ALGORITHM` | `HS256` | 签名算法 |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `900` | 会话空闲上限 15h（滑动续期） |
+| `ADMIN_INIT_PASSWORD` | `""` | 种子管理员口令来源；生产必填 |
+| `CORS_ORIGINS` | localhost:5173/4173 | 跨域白名单 |
+| `DATABASE_URL` | `postgresql://…localhost:5432/fire_agent` | 业务库连接串 |
+| `AMAP_KEY` | `""` | 高德天气 MCP 数据源 |
+| `ACTIVE_LLM_PROVIDER` | `aliyun` | 活跃 LLM 供应商（aliyun/amd/ollama/longcat/coarena） |
+| `LLM_API_BASE` / `LLM_API_KEY` | `""` | 百炼兼容端点/密钥（Key 不落文档） |
+| `LLM_MODEL` | `qwen-plus` | 决策/生成主力模型 |
+| `EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash` | 向量模型（**固定百炼**） |
+| `VISION_PROVIDER` / `VISION_MODEL` | `aliyun` / `qwen-vl-plus` | 视觉识别 |
+| `ASR_MODEL` / `TTS_PROVIDER` / `TTS_MODEL` | `qwen3-asr-flash` / `aliyun` / `qwen3-tts-flash` | 语音 |
+| `OCR_PROVIDER` / `OCR_MODEL` | `local` / `MinerU2.5-Pro` | 文档识别（local→云端→RapidOCR 三级兜底） |
+| `AMD_API_BASE` / `AMD_MODEL` | `https://developer.amd.com.cn/radeon/v1` / `DeepSeek-V4-Flash` | AMD 供应商 |
+| `OLLAMA_API_BASE` / `OLLAMA_MODEL` | `http://localhost:11434/v1` / `qwen2.5:7b` | 本地 Ollama |
+| `LONGCAT_API_BASE` / `LONGCAT_MODEL` | `https://api.longcat.chat/openai` / `LongCat-2.5-Preview` | LongCat 供应商 |
+| `COARENA_API_BASE` / `COARENA_MODEL` | `https://coarena.ai/api/v1` / `gemini-3-8-flash` | coarena 供应商 |
+| `QWEN3_8_FLASH_START` / `QWEN3_8_FLASH_END` | `""`（不限） | 特定模型可用时间窗 |
+| `KB_UPLOAD_DIR` | `data/knowledge_base` | 知识库文件落盘目录 |
+| `KB_CHUNK_SIZE` / `KB_CHUNK_OVERLAP` / `KB_TOP_K` | `500` / `50` / `5` | 分块大小/重叠/召回数 |
+| `RERANK_ENABLED` / `RERANK_MODEL` | `True` / `qwen3.7-text-rerank` | 精排开关与模型（失败降级 RRF） |
+| `AGENT_REQUIRE_APPROVAL` | `True` | 报告定稿前强制人工审批（HITL） |
+| `LLM_STREAM_ENABLED` | `True` | 全链路流式；关闭回退整段返回 |
+| `PREFERENCES_ENABLED` | `True` | 用户偏好长期记忆注入 |
+| `LANGFUSE_ENABLED` / `LANGFUSE_HOST` | `False` / `http://localhost:3000` | 私有化观测（Key 走环境变量不落文档） |
+| `MCP_ENABLED` | `True` | MCP 工具化数据源（失败自动降级跳过） |
+| `GAUNTLET_CHAOS` 等四项 | 关闭/空 | 红队评测注入项，运行时默认零影响（评测进程环境变量开启） |
 
----
+## API 总览（58 个端点）
 
-## 13. 版本记录
+统一信封 `{code, message, data}`；除注册/登录外全部要求 `Authorization: Bearer <JWT>`；用户数据（历史/报告/知识库/任务）严格按 `user_id` 隔离，管理员可见全部。
 
-### 安全加固与流式可靠性（v1.0.1 后续迭代）
+**认证 `/api/v1/auth`**（`auth.py`）
 
-**安全加固**
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/register` | 注册（用户名唯一校验，bcrypt 哈希） |
+| POST | `/login` | 登录，受 `ratelimit` 节流：IP+用户名 5min 内 5 次失败锁 15min；同 IP 每窗口最多试 20 个账号（防撞库） |
+| POST | `/logout` | 登出：`token_version += 1` 全端吊销 |
+| GET / PUT | `/me` | 读取 / 修改个人资料 |
+| PUT | `/me/password` | 改密（旧口令校验 + 改后吊销全部旧会话） |
 
-- **授权收口**：全部 62 条路由逐条显式声明鉴权口径，`scripts/check_auth_coverage.py` 与 OpenAPI 操作数交叉校验；仅 `/`、`/health`、`/auth/login`、`/auth/register`、`/dashboard/summary` 匿名（后者只回聚合计数）
-- **15 小时滑动会话**：`X-Token-Refresh` 静默续期，连续 15h 无操作才重登；`users.token_version` 支持改密/停用后吊销
-- **密钥自检**：`ENV=production` 拒绝空 / <32 字节 / 仓库公开过的占位 `JWT_SECRET`；`ADMIN_INIT_PASSWORD` 生产缺失拒启；生产关闭 `/docs`、`/redoc`
-- **上传三重校验**（大小 / 扩展名 / magic bytes）；**日志与错误信息脱敏**（API Key、token）
+**智能查询 `/api/v1/query`**（`query.py`）
 
-**流式可靠性**
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/parse` | LLM 意图解析 → 结构化参数（history/predict/summary + 年/月/州市/视图） |
+| POST | `/execute` | 解析 + SQL 执行 + 文字解读，成功后落历史（同用户同文本去重，存完整结果供回显） |
+| GET | `/history`、`/history/{id}` | 历史列表/详情（按用户隔离） |
+| DELETE | `/history`、`/history/{id}` | 批量清空 / 单条删除 |
 
-- 报告流式通道按「任务 + 生成轮次」保留进程内增量副本，新连接首帧补 `report_snapshot`：流式途中切页/刷新不再丢已上屏正文与思考；终态丢弃副本，任务数 / 字符量双上限兜底
+**大屏数据 `/api/v1/dashboard`**（`dashboard.py`）
 
-### v1.0.1 后续迭代（当前代码状态）
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/history-fires` | 历史火点 GeoJSON（年份/月份/州市/等级筛选） |
+| GET | `/predict-risks` | 预测火险 GeoJSON（GTWR 2025–2026） |
+| GET | `/summary` | 大屏汇总统计（计数/分布/五级占比） |
 
-**LLM 与能力扩展**
+**知识库 `/api/v1/rag`**（`rag.py`）
 
-- 新增 **LongCat** 提供商：`LONGCAT_API_KEY` / `LONGCAT_API_BASE` / `LONGCAT_MODEL`，`llm_invoker` 降级链扩为四提供商；管理端静态目录 + `/models` 校验
-- 新增 **coarena** 提供商（第五家，仅 LLM）：`COARENA_API_KEY` / `COARENA_API_BASE` / `COARENA_MODEL`，降级链扩为五提供商；免 Key 实时目录 + 1-token 实测账号级每日免费名单（目录标价全 0 不可作数，以官方 402 文案为准）。实测命中免费名单为 **GPT-6 Luna（gpt-6-luna）/ Gemini 3.8 Flash（gemini-3-8-flash）/ DeepSeek V4.1 Flash 1017（deepseek-v4-1-flash-1017）** 三款，均为 128K 上下文 / 16K 输出、支持视觉/工具/JSON Schema/推理档位，每日 00:00 UTC 重置；管理端展示「N 个今日免费 · 实测于 <时间戳>」徽章与实测免费名单标签，`/limits` 今日额度透传，一键「使用」切换
-- **AMD GPU Cloud 四类能力**：目录抓取支持 `text` / `vision` / `speech` / `ocr`，tier 区分免费 / 限额免费 / 付费
-- 新增 `TTS_PROVIDER`（百炼失败自动 AMD OmniVoice `/audio/speech`）、`OCR_PROVIDER`（AMD `MinerU2.5-Pro` → 本地 RapidOCR）
-- `TTS` 错误透传（欠费 code + message）
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/ask`、`/ask/stream` | RAG 问答（整段 / SSE 流式） |
+| POST | `/documents` | 上传文档（txt/md/docx/pdf 白名单校验）→ 解析 → 分块 → 向量化入库 |
+| GET | `/documents`、`/documents/{id}/content`、`/documents/{id}/file` | 列表 / 正文预览 / 原文件下载 |
+| DELETE | `/documents/{id}` | 删除文档及全部 chunk |
+| GET/DELETE | `/history`、`/history/{id}` | 问答历史管理 |
 
-**知识库**
+**Agent 协作 `/api/v1/agent`**（`agent.py`）
 
-- `GET /rag/documents/{id}/content`：分片拼接文档全文
-- `GET /rag/documents/{id}/file`：原件 `FileResponse` + RFC 5987 中文文件名，支持内嵌预览与下载
-- 文档列表补充 `file_type` / `chunk_count`
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/tasks` | 发起任务（建 task 行 + thread_id，后台跑图） |
+| GET | `/tasks/{id}/stream` | SSE 订阅（帧协议见上；重连从检查点重放） |
+| POST | `/tasks/{id}/resume` | HITL 审批决策：`approve` / `edit` / `reject`（带反馈） |
+| GET | `/tasks`、`/tasks/{id}` | 任务列表 / 详情（含 steps trace） |
+| POST | `/tasks/{id}/cancel`、`/tasks/{id}/retry` | 取消 / 重试 |
+| DELETE | `/tasks/{id}` | 删除任务 |
+| GET | `/capabilities` | 供应商能力矩阵与可用性 |
+| GET | `/status` | 编排器运行状态 |
 
-**稳定性**
+**报告中心 `/api/v1/reports`**（`report.py`）
 
-- 启动自愈：`running` 任务置 `failed`、清理僵尸 `running` 步骤、保留 `awaiting_approval`
-- 幂等补列扩展到 `agent_tasks.user_id`、`query_history.result`、`rag_history.result` 等
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/list`、`/{id}` | 列表 / 详情 |
+| POST | `/generate` | 独立生成报告（不走 Agent 全流程） |
+| GET | `/export/{id}` | 导出 md / html |
+| DELETE | `/{id}` | 删除 |
 
-**质量与红队**
+**视觉与语音 `/api/v1/vision`**（`media.py`）
 
-- AgentGauntlet 配置项与注入包装（`_chaos_wrap` / `_guard_canary_output`）
-- golden set 回归评估与 `/agent/capabilities` 真实运行态
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/analyze` | 上传图片 → 视觉模型识别火情 → 落 vision_history |
+| GET/DELETE | `/history`、`/history/{id}`、`/image/{id}` | 识别历史管理 / 原图回看 |
+| POST | `/audio/transcriptions` | ASR 语音转文本（qwen3-asr-flash） |
+| POST | `/audio/speech` | TTS 文本转语音（qwen3-tts-flash） |
 
-### v1.0.1
+**系统管理 `/api/v1/admin`**（`admin.py`，文件级 fail-closed：非 admin 角色整文件 403）
 
-- **Agent 编排**：LangGraph 8 节点、并行 fan-out/join、反思重试、评审循环、HITL `interrupt` / `resume`
-- **流式**：任务 SSE 节点级进度 + `report_delta`；RAG `ask/stream`
-- **LLM 治理**：`llm_invoker` 重试 / 熔断 / Provider 链降级 / 审计；AMD 提供商接入
-- **RAG**：四层 PDF 提取、混合检索、`qwen3-rerank`、Adaptive RAG、问答历史
-- **能力增强**：PostgresStore 偏好记忆、MCP 高德天气、Langfuse 观测、golden set 评估
-- **运维**：Docker Compose 全栈、启动补列与种子、CORS 白名单
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET / POST | `/config` | 运行时配置读取 / 热更新（密钥字段 `mask_secret` 脱敏回显） |
+| POST | `/test/db`、`/test/llm` | 数据库 / LLM 连通性测试 |
+| GET | `/llm/models`、`/model-status`、`/capabilities` 相关 | 模型目录 / 各供应商健康与熔断状态 |
+| GET | `/bailian/quota` | 百炼模型目录与配额 |
+| GET | `/status`、`/logs` | 系统体检 / 运行日志 |
+| GET | `/users`、PUT `/users/{id}/role`、DELETE `/users/{id}` | 用户管理（删除用户连带清理其数据） |
 
-### v1.0.0
+另有两个无鉴权存活探针：`GET /`、`GET /health`，仅返回 `{"status":"ok"}`，不回显项目指纹。
 
-初版：大屏数据、智能查询、知识库 RAG、Agent 基础编排、报告中心、系统管理、JWT 认证、视觉识别。
+## LLM 多供应商接入
 
----
+统一调用层 `app/core/llm_invoker.py` 是全系统唯一 LLM 出口：**能力矩阵路由 → 超时/重试 → 熔断（含半开）→ 供应商降级链 → token 记账**。Embedding 固定走百炼（向量一致性），其余能力均可切换供应商。
 
-*开发者：wjl（19136220923@163.com） · 后端源码：https://gitee.com/WJLGraph/fire_agent_back · 前端源码：https://gitee.com/WJLGraph/Fire_agent_front*
+```mermaid
+stateDiagram-v2
+    [*] --> Closed
+    Closed --> Open: 连续失败≥阈值<br/>(记录 opened_at)
+    Open --> HalfOpen: 冷却时间到<br/>放行探测请求
+    HalfOpen --> Closed: 探测成功<br/>计数归零
+    HalfOpen --> Open: 探测失败<br/>重置冷却
+    Open --> Open: 直接快速失败<br/>触发降级链
+```
+
+```mermaid
+flowchart LR
+    REQ["invoke_llm / invoke_structured / stream_llm"] --> ROUTE{"能力路由<br/>chat/vision/embedding/<br/>rerank/asr/tts"}
+    ROUTE --> TRY["主供应商<br/>超时+指数退避重试"]
+    TRY -->|"成功"| OK["返回 + token 记账"]
+    TRY -->|"熔断 Open"| FB1["降级链下一供应商"]
+    FB1 --> TRY2["次选供应商尝试"]
+    TRY2 -->|"全部失败"| DEG["结构化降级返回<br/>/ degraded 标记<br/>上层三态兜底"]
+    TRY2 -->|"成功"| OK
+```
+
+默认模型映射：决策 `qwen-plus`、视觉 `qwen-vl-plus`、向量 `qwen3.7-text-embedding-flash`、精排 `qwen3.7-text-rerank`、ASR `qwen3-asr-flash`、TTS `qwen3-tts-flash`、OCR 本地 `MinerU2.5-Pro`、AMD `DeepSeek-V4-Flash`、Ollama `qwen2.5:7b`、LongCat `LongCat-2.5-Preview`、coarena `gemini-3-8-flash`。
+
+## RAG 知识库检索
+
+```mermaid
+flowchart TB
+    UP["上传 txt/md/docx/pdf<br/>uploads 白名单校验"] --> OCR["解析三级兜底<br/>本地 MinerU2.5-Pro → 云端增强(amd) → RapidOCR"]
+    OCR --> CHUNK["分块 500 字 / 重叠 50<br(KB_CHUNK_SIZE/OVERLAP)"]
+    CHUNK --> EMB["百炼向量化<br/>qwen3.7-text-embedding-flash"]
+    EMB --> PGVEC[("pgvector<br/>kb_chunks")]
+    Q["用户提问"] --> RETR["pgvector 相似检索<br/>top_k=5"]
+    RETR --> RERANK{"RERANK_ENABLED?"}
+    RERANK -->|"是"| RR["qwen3.7-text-rerank 精排"]
+    RERANK -->|"或精排失败"| RRF["RRF 融合保原序"]
+    RR & RRF --> GEN["流式生成回答<br/>引用来源标注"]
+    GEN --> HIS["rag_history 落库"]
+```
+
+## 视觉与语音
+
+- **火情识别**：`POST /api/v1/vision/analyze` 收图 → `VISION_PROVIDER` 路由（aliyun `qwen-vl-plus` / amd）→ 结构化识别结论落 `vision_history`，`GET /image/{id}` 鉴权回看原图。
+- **ASR/TTS**：同一路由文件，模型与供应商均可经 admin 配置热切换；调用同样走 `llm_invoker` 计入记账。
+
+## 数据模型
+
+13 张业务表（PostgreSQL 16，空间列 SRID 4326）：
+
+```mermaid
+erDiagram
+    users ||--o{ query_history : "user_id"
+    users ||--o{ rag_history : "user_id"
+    users ||--o{ analysis_reports : "user_id"
+    users ||--o{ agent_tasks : "user_id"
+    users ||--o{ kb_documents : "user_id"
+    users ||--o{ vision_history : "user_id"
+    agent_tasks ||--o{ agent_task_steps : "task_id"
+    kb_documents ||--o{ kb_chunks : "doc_id"
+    region_boundaries ||--o{ historical_fire_points : "空间关联(州市)"
+
+    users { int id PK "username·password_hash·role·token_version·is_active·last_seen_at" }
+    historical_fire_points { bigint id "5411条·经纬度·年月·州市·火险等级(PostGIS)" }
+    predicted_fire_risks { int id "GTWR预测 2025-2026·风险值" }
+    region_boundaries { int id "16州市边界(多边形)" }
+    emergency_resources { int id "应急资源点位" }
+    kb_documents { int id "知识库文档·user_id" }
+    kb_chunks { int id "分块+向量(pgvector)" }
+    query_history { int id "查询文本+完整结果JSON" }
+    rag_history { int id "问答对+引用" }
+    analysis_reports { int id "报告md·llm_provider/model/tokens/degraded" }
+    agent_tasks { int id "状态机·thread_id·final_summary" }
+    agent_task_steps { int id "节点trace·思考流·产物" }
+    vision_history { int id "识别结论+原图路径" }
+```
+
+迁移策略：Alembic 管理正式迁移；`lifespan` 第二步 `ensure_columns` 对旧库幂等补列（如 `users.token_version`、`analysis_reports.llm_tokens`），保证「拉代码即起服务」。
+
+## 安全设计
+
+| 防线 | 实现 |
+| --- | --- |
+| 口令存储 | bcrypt（`app/core/security.py`），永不落明文日志 |
+| 会话 | JWT HS256 + `token_version` 吊销（登出/改密全端失效） |
+| 滑动续期 | `SlidingSessionMiddleware`：15h 空闲判定，每次带凭证请求重签新 token 放 `X-Token-Refresh` 头，CORS `expose_headers` 放行前端读取 |
+| 登录节流 | `app/core/ratelimit.py`：进程内存实现，IP+用户名 5min/5 次失败锁 15min；同 IP 每窗口 20 账号防撞库 |
+| 管理端 | `admin.py` 文件级 fail-closed：依赖注入在文件头统一校验 role |
+| 上传安全 | `app/core/uploads.py`：扩展名白名单 + 文件魔数校验 + 大小上限 |
+| 日志脱敏 | `app/core/redact.py` 全量出向日志过滤 + `mask_secret` 配置回显 |
+| 生产加固 | 启动自检（JWT_SECRET 强度/模板值黑名单、ADMIN_INIT_PASSWORD 必填）、关闭三文档路由、安全响应头中间件（nosniff/DENY/no-referrer/permissions-policy，摘 `Server`/`X-Powered-By`） |
+
+## 可观测性
+
+- **步骤 trace 全量入库**：每个节点执行写入 `agent_task_steps`（含思考流，单步落库上限 12000 字，思考每累积 400 字即时落库一次），任务详情页可完整回放。
+- **SSE 实时流**：见「一次任务的完整时序」；孤儿任务清扫线程处理连接中断后的僵尸任务。
+- **Langfuse（可选）**：`docker compose --profile observability up -d` 拉起私有化 Langfuse（:3000），`LANGFUSE_ENABLED=True` + 密钥后记录 LLM 调用链；未启用降级纯日志。
+- **复读防护**：`_StreamLoopGuard` 句子级逐字计数（思考 4 次/正文 6 次阈值）+ 字符 bigram Jaccard ≥0.72 近似簇检测 + 后缀块重复 + 多窗口确认，命中即在重复起点截断。
+
+## 测试与脚本
+
+pytest 回归 8 项（`tests/`）：`test_sliding_session`（滑动续期）、`test_review_tri_state`（评审三态）、`test_stream_loop_guard`（复读防护）、`test_report_replay`（报告重放）、`test_log_redaction`（日志脱敏）、`test_upload_validation`（上传校验）、`test_admin_delete_user`（管理员删户连带清理）、`test_dashboard_summary_fields`（大屏字段契约）。
+
+```bash
+pytest -v                                # 全量回归
+python scripts/init_db.py                # 建库建表
+python scripts/migrate_pgvector.py       # pgvector 迁移
+python scripts/run_all_imports.py        # 一键导入：火点+预测+边界
+python scripts/import_fire_points.py     # 单独导入历史火点
+python scripts/import_predict_risks.py   # 单独导入 GTWR 预测
+python scripts/import_region_boundaries.py  # 单独导入州市边界
+python scripts/check_auth_coverage.py    # 端点鉴权覆盖检查（防裸奔端点）
+python scripts/eval_regression.py        # 质量回归评测（golden_set.json 驱动）
+```
+
+## 部署
+
+```mermaid
+flowchart LR
+    subgraph HOST["单机 Docker Compose"]
+        direction TB
+        NG["frontend 容器<br/>Nginx :8080→80<br/>静态资源 + 反代"]
+        BE["backend 容器<br/>uvicorn :8000"]
+        DB[("fire-agent-db 容器<br/>PostgreSQL16+PostGIS+pgvector<br/>端口仅绑 127.0.0.1:5432")]
+        LF["Langfuse 容器(可选 profile)<br/>:3000"]
+    end
+    USER(("用户")) -->|:8080| NG
+    NG -->|"/api 反代·SSE 关缓冲 1800s"| BE
+    BE --> DB
+    BE -.->|LANGFUSE_ENABLED| LF
+```
+
+Nginx 关键配置：`/api` 反代关闭缓冲（`proxy_buffering off`）并放宽读超时至 1800s 以承载 SSE 长连接；`/tianditu` 天地图瓦片反代去掉 Referer；SPA history 路由回退 `index.html`。三服务端口均只绑定 `127.0.0.1`，由 Nginx 统一对外。
+
+## 相关文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [后端.md](后端.md) | 深度设计：逐模块逐端点实现讲解、LLM 可靠性、评审/审批语义、SSE 协议 |
+| [整体实现.md](整体实现.md) | 全链路实现拆解：从一次请求到一次任务落库的每一步 |
+| [AGENT_UPGRADE_PLAN.md](AGENT_UPGRADE_PLAN.md) | P1/P2 演进方案与落地清单 |
+| [docs/毕业论文主册.md](docs/毕业论文主册.md) · [docs/毕业论文后端分册.md](docs/毕业论文后端分册.md) | 论文文本 |
+| 前端仓库 `fire_agent_front` | Vue 3 + OpenLayers 可视化端，README 含功能演示动图 |

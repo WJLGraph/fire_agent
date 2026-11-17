@@ -63,6 +63,20 @@ export function cancelKbTask(key) {
   if (t && t.status === 'running') t._cancel?.()
 }
 
+/** 登出重置：断开活跃流并清空全部跨页状态，防止同浏览器换账号后回显上一账号的问答 */
+export function resetKbQaState() {
+  qaSeq++              // 令所有在途流进入 stale 语义，静默让出状态所有权
+  abortCtl?.abort()
+  abortCtl = null
+  question.value = ''
+  asking.value = false
+  answerResult.value = null
+  streamAnswer.value = ''
+  streamMeta.value = null
+  streamThink.value = ''
+  kbTasks.value = []
+}
+
 export function useKbQa({ onFinished } = {}) {
   const askQuestion = async () => {
     const q = question.value.trim()

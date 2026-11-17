@@ -60,46 +60,57 @@ export function usePubMotion(rootRef) {
   }
 
   /** 通用显现：set 初始态 + 进入视口一次性 to（once），blur 收敛；
-   *  onEnter 同时加 .on 类，供 qt.css 线条绘制（.rv.on）等 CSS 联动。
+   *  点亮同时加 .on 类，供 qt.css 线条绘制（.rv.on）等 CSS 联动。
    *  线条头区（.sec__hd/.qsec__hd）单独走 IntersectionObserver（.on + 入场），
-   *  与 ScrollTrigger 解耦：即使 ST 因 scroller 时序未触发，头区线条也保证出现 */
+   *  与 ScrollTrigger 解耦；其余 .rv 也挂同一份 IO 兜底，ST 坐标失效时仍保证出图 */
   const buildReveals = (root, scroller) => {
     const lineHeads = Array.from(root.querySelectorAll('.sec__hd.rv, .qsec__hd.rv'))
     const lineSet = new Set(lineHeads)
+    const light = (el) => {
+      if (el.dataset.rvLit) return
+      el.dataset.rvLit = '1'
+      el.classList.add('on')
+      const delay = Number(el.dataset.rvDelay || 0)
+      gsap.to(el, {
+        opacity: 1, y: 0, filter: 'blur(0px)',
+        duration: 0.85, ease: 'power3.out', delay,
+        clearProps: 'transform',
+      })
+    }
     let lineIO = null
     if (lineHeads.length && 'IntersectionObserver' in window) {
       lineIO = new IntersectionObserver((entries) => {
         entries.forEach((en) => {
           if (!en.isIntersecting) return
-          const el = en.target
-          lineIO.unobserve(el)
-          el.classList.add('on')
-          const delay = Number(el.dataset.rvDelay || 0)
-          gsap.to(el, {
-            opacity: 1, y: 0, filter: 'blur(0px)',
-            duration: 0.85, ease: 'power3.out', delay,
-            clearProps: 'transform',
-          })
+          lineIO.unobserve(en.target)
+          light(en.target)
         })
       }, { threshold: 0.2, rootMargin: '0px 0px -6% 0px' })
       lineHeads.forEach((el) => lineIO.observe(el))
       lineUnbinds.push(() => { lineIO?.disconnect(); lineIO = null })
     }
+    /* 兜底显现：ScrollTrigger 是按挂载时的测量定位的，页面后续回流（真实数据回填、
+       字体就绪、橱窗卡片换高）会让靠后的触发点停在旧坐标，滚到底也不亮。
+       IO 只看当前几何关系，与 ST 共用 light()，谁先命中谁点亮，dataset 防重复。 */
+    let safeIO = null
+    if ('IntersectionObserver' in window) {
+      safeIO = new IntersectionObserver((entries) => {
+        entries.forEach((en) => {
+          if (!en.isIntersecting) return
+          safeIO.unobserve(en.target)
+          light(en.target)
+        })
+      }, { threshold: 0.01, rootMargin: '0px 0px -14% 0px' })
+      lineUnbinds.push(() => { safeIO?.disconnect(); safeIO = null })
+    }
     root.querySelectorAll('.rv').forEach((el) => {
       if (lineSet.has(el)) return
-      const delay = Number(el.dataset.rvDelay || 0)
       gsap.set(el, { opacity: 0, y: 24, filter: 'blur(8px)' })
       ScrollTrigger.create({
         trigger: el, scroller, start: 'top 86%', once: true,
-        onEnter: () => {
-          el.classList.add('on')
-          gsap.to(el, {
-            opacity: 1, y: 0, filter: 'blur(0px)',
-            duration: 0.85, ease: 'power3.out', delay,
-            clearProps: 'transform',
-          })
-        },
+        onEnter: () => light(el),
       })
+      safeIO?.observe(el)
     })
   }
 
@@ -108,15 +119,24 @@ export function usePubMotion(rootRef) {
     root.querySelectorAll('[data-stagger]').forEach((group) => {
       const items = Array.from(group.querySelectorAll('.rv-item'))
       if (!items.length) return
-      items.forEach((el) => gsap.set(el, { opacity: 0, y: 22, filter: 'blur(6px)' }))
-      ScrollTrigger.create({
-        trigger: group, scroller, start: 'top 84%', once: true,
-        onEnter: () => items.forEach((el, i) => gsap.to(el, {
+      const play = () => {
+        if (group.dataset.rvLit) return
+        group.dataset.rvLit = '1'
+        items.forEach((el, i) => gsap.to(el, {
           opacity: 1, y: 0, filter: 'blur(0px)',
           duration: 0.8, ease: 'power3.out', delay: i * 0.07,
           clearProps: 'transform',
-        })),
-      })
+        }))
+      }
+      items.forEach((el) => gsap.set(el, { opacity: 0, y: 22, filter: 'blur(6px)' }))
+      ScrollTrigger.create({ trigger: group, scroller, start: 'top 84%', once: true, onEnter: play })
+      if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver((entries) => {
+          entries.forEach((en) => { if (en.isIntersecting) { io.disconnect(); play() } })
+        }, { threshold: 0.01, rootMargin: '0px 0px -16% 0px' })
+        io.observe(group)
+        lineUnbinds.push(() => io.disconnect())
+      }
     })
   }
 
@@ -152,10 +172,21 @@ export function usePubMotion(rootRef) {
       el.style.overflow = 'hidden'
       if (prevDisplay === 'inline') el.style.display = 'block'
       gsap.set(inner, { yPercent: 110 })
+      const play = () => {
+        if (inner.dataset.rvLit) return
+        inner.dataset.rvLit = '1'
+        gsap.to(inner, { yPercent: 0, duration: 1.0, ease: 'power4.out', delay: 0.12 })
+      }
       ScrollTrigger.create({
-        trigger: el, scroller, start: 'top 88%', once: true,
-        onEnter: () => gsap.to(inner, { yPercent: 0, duration: 1.0, ease: 'power4.out', delay: 0.12 }),
+        trigger: el, scroller, start: 'top 88%', once: true, onEnter: play,
       })
+      if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver((entries) => {
+          entries.forEach((en) => { if (en.isIntersecting) { io.disconnect(); play() } })
+        }, { threshold: 0.01, rootMargin: '0px 0px -12% 0px' })
+        io.observe(el)
+        lineUnbinds.push(() => io.disconnect())
+      }
       lineUnbinds.push(() => {
         // 还原 DOM 结构（route 离开时）
         while (inner.firstChild) el.insertBefore(inner.firstChild, inner)
@@ -299,6 +330,25 @@ export function usePubMotion(rootRef) {
       unbinds.push(...bindMagnetics(root))
       unbinds.push(...bindSpotlights(root))
     }, root)
+    /* 内容回流后重测触发点：一次性动画的坐标只在 refresh 时更新，页面缩短时
+       末尾章节会停在旧位置、滚到底也不触发（数据带 / 结尾 CTA 变空白的原因） */
+    let rafId = 0
+    const scheduleRefresh = () => {
+      cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(() => ScrollTrigger.refresh())
+    }
+    let ro = null
+    if ('ResizeObserver' in window && root.firstElementChild) {
+      ro = new ResizeObserver(scheduleRefresh)
+      ro.observe(root.firstElementChild)
+    }
+    window.addEventListener('load', scheduleRefresh)
+    scheduleRefresh()
+    unbinds.push(() => {
+      cancelAnimationFrame(rafId)
+      ro?.disconnect(); ro = null
+      window.removeEventListener('load', scheduleRefresh)
+    })
     unbindAll = unbinds
   })
 

@@ -5,8 +5,8 @@
  * 场景构成：
  *   - 7 节点：Orchestrator 编排中枢居中，DataAgent/GisAgent/RagAgent/ReportAgent/Reviewer
  *     五方环绕，HITL 人工闸口位于链路末端高位（与七环节流水线口径一致）
- *   - 边：编排调用（中枢 → 各 Agent，弱发丝）+ 主流水线（数据→分析→检索→成文→评审→人工）
- *     其中「数据→空间分析」为串行流，「空间分析 / 检索 → 成文」为并行汇合；查询与检索互不依赖
+ *   - 边：编排调用（中枢 → 各 Agent，弱发丝）+ 主流水线（并行取数→汇聚→空间分析→成文→评审→人工）
+ *     「数据 ∥ 检索」为并行取数分支，二者汇聚（join）后进入空间分析，再成文；查询与检索互不依赖
  *   - 数据包：每条边上一个小光点缓慢流动（additive，不全屏闪烁）
  *   - 交互：hover 节点高亮其邻边 + DOM 信息条显示角色职责；点击节点跳转 /welcome/workflow
  *   - 整组缓慢摆动 ±6°；移动端静态构图、数据包半速
@@ -38,7 +38,7 @@ const NODES = [
 ]
 /* 编排调用（弱发丝） + 主流水线（数据流，带数据包） */
 const CALL_EDGES = [['ORCH', 'DATA'], ['ORCH', 'GIS'], ['ORCH', 'RAG'], ['ORCH', 'REPORT'], ['ORCH', 'REVIEW']]
-const FLOW_EDGES = [['DATA', 'GIS'], ['GIS', 'REPORT'], ['RAG', 'REPORT'], ['REPORT', 'REVIEW'], ['REVIEW', 'HITL']]
+const FLOW_EDGES = [['DATA', 'GIS'], ['RAG', 'GIS'], ['GIS', 'REPORT'], ['REPORT', 'REVIEW'], ['REVIEW', 'HITL']]
 
 let THREE = null
 let renderer = null
@@ -320,8 +320,8 @@ onBeforeUnmount(() => {
         <line x1="320" y1="200" x2="120" y2="260" /><line x1="320" y1="200" x2="200" y2="80" />
         <line x1="320" y1="200" x2="440" y2="80" /><line x1="320" y1="200" x2="520" y2="260" />
         <line x1="320" y1="200" x2="400" y2="330" />
-        <line x1="120" y1="260" x2="200" y2="80" /><line x1="200" y1="80" x2="440" y2="80" />
-        <line x1="440" y1="80" x2="520" y2="260" /><line x1="520" y1="260" x2="400" y2="330" />
+        <line x1="120" y1="260" x2="200" y2="80" /><line x1="440" y1="80" x2="200" y2="80" />
+        <line x1="200" y1="80" x2="520" y2="260" /><line x1="520" y1="260" x2="400" y2="330" />
         <line x1="400" y1="330" x2="470" y2="60" stroke-dasharray="4 4" />
       </g>
       <g font-family="var(--fs-font-mono)" font-size="11" fill="var(--fs-ink-500)">

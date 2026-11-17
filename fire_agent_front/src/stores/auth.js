@@ -11,6 +11,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { API_V1 } from '@/utils/config'
+import { resetKbQaState } from '@/composables/useKbQa'
+import { resetAgentStreamState } from '@/composables/useAgentStreamState'
 
 const API_BASE = `${API_V1}/auth`
 const TOKEN_KEY = 'fire_agent_token'
@@ -78,6 +80,10 @@ export const useAuthStore = defineStore('auth', () => {
         token.value = ''
         user.value = null
         _persist()
+        // 模块级单例状态跨组件卸载存活：不清零会让下一个登录账号
+        // 直接看到上一个账号的知识库问答 / Agent 报告缓冲（用户反馈修复）
+        resetKbQaState()
+        resetAgentStreamState()
     }
 
     /** 用户主动退出：先让后端吊销 token_version，再清本地，失败也要清。 */

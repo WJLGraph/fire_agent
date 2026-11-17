@@ -1,618 +1,447 @@
-# FlameSentry · Smart Fire-Risk Early Warning & Multi-Agent Collaboration Platform — Backend (fire_agent_back)
+# YanShao · Forest Fire-Risk Multi-Agent Analysis & Early-Warning Platform (Backend)
 
-> **Current version**: v1.0.1 (including post-v1.0.1 iterations: LongCat integration / AMD GPU Cloud four capability classes / knowledge-base full text & original files / startup self-healing / AgentGauntlet red teaming / security hardening & streaming reliability / coarena integration & detailed config-change logs — see [13. Version History](#13-version-history))
-> This repository is the backend of "FlameSentry — Smart Fire-Risk Early Warning & Multi-Agent Collaboration Platform" (deployed name: **焰哨多Agent与可视化平台**), built with **FastAPI + PostgreSQL/PostGIS + LangChain/LangGraph**.
-> Frontend: [fire_agent_front](https://gitee.com/WJLGraph/Fire_agent_front) (Vue 3 + Vite + OpenLayers + Three.js)
-> **Live demo**: https://wjl2004.ffuf.cn/ or https://8.156.67.47/login
-> **Demo account**: test / 123456
-> **GitHub**: https://github.com/wjl-cong/fire_agent (Stars welcome)
+> Version 1.0.1 · Updated 2026-11-17 · Written against the current codebase; deep design doc see [后端.en.md](后端.en.md), full-stack walkthrough see [整体实现.md](整体实现.md) (Chinese)
+
+The YanShao backend is a forest fire-risk intelligent analysis and early-warning service built on **FastAPI + LangGraph**. Its data foundation is **16 prefecture-level regions of Yunnan, 5,411 historical fire points** and **GTWR-predicted fire risk**. A **six-agent pipeline** (orchestrator, data, GIS, RAG, report, review) turns one natural-language instruction into a complete closed loop of **intent parsing → parallel evidence gathering → knowledge augmentation → GIS overlay → report generation → automated review → human approval**, streamed live via **SSE**, with a **HITL approval gate** and **Postgres checkpoint resume**.
+
+[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-latest-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![LangGraph](https://img.shields.io/badge/LangGraph-StateGraph-1C3C3C)](https://langchain-ai.github.io/langgraph/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20PostGIS-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
 
 ---
 
 ## Table of Contents
 
-1. [Overview & Architecture](#1-overview--architecture)
-2. [Tech Stack](#2-tech-stack)
-3. [Project Structure](#3-project-structure)
-4. [Data Model](#4-data-model)
-5. [API Reference](#5-api-reference)
-6. [Agent Orchestration](#6-agent-orchestration)
-7. [LLM Access & Degradation](#7-llm-access--degradation)
-8. [RAG Pipeline](#8-rag-pipeline)
-9. [Memory · Tools · Observability · Evaluation · Red Teaming](#9-memory--tools--observability--evaluation--red-teaming)
-10. [Startup & Configuration](#10-startup--configuration)
-11. [Docker Deployment](#11-docker-deployment)
-12. [FAQ](#12-faq)
-13. [Version History](#13-version-history)
+- [Feature Map](#feature-map)
+- [System Architecture](#system-architecture)
+- [Multi-Agent Workflow](#multi-agent-workflow)
+- [Full Timeline of One Task](#full-timeline-of-one-task)
+- [Tech Stack](#tech-stack)
+- [Project Layout](#project-layout)
+- [Quick Start](#quick-start)
+- [Environment Variables](#environment-variables)
+- [API Overview (58 Endpoints)](#api-overview-58-endpoints)
+- [LLM Multi-Provider Access](#llm-multi-provider-access)
+- [RAG Knowledge Base](#rag-knowledge-base)
+- [Vision & Speech](#vision--speech)
+- [Data Model](#data-model)
+- [Security Design](#security-design)
+- [Observability](#observability)
+- [Testing & Scripts](#testing--scripts)
+- [Deployment](#deployment)
+- [Related Documents](#related-documents)
 
 ---
 
-## 1. Overview & Architecture
+## Feature Map
 
-An agent-driven fire-risk analysis service: it accepts natural-language tasks → LangGraph multi-agent orchestration (data query / GIS analysis / knowledge retrieval / report generation / report review / human approval) → persists reports. It also serves dashboard data, smart query, knowledge-base RAG, vision recognition, speech synthesis/transcription and administration APIs.
+| Module | Entry Routes | Capabilities (implementation) |
+| --- | --- | --- |
+| Intelligent Query | `/api/v1/query` | NL → LLM intent parsing (history/predict/summary) → parameterized SQL → structured results + narrative; history deduped per user with instant replay (`app/services/query_service.py`) |
+| Multi-Agent Collaboration | `/api/v1/agent` | LangGraph 8-node StateGraph pipeline, SSE streaming of thoughts and report body, tri-state review loop ≤2 rounds, HITL approval with 3 actions, Postgres checkpoint resume (`app/agents/orchestrator_agent.py`) |
+| RAG Knowledge Base | `/api/v1/rag` | Document upload (txt/md/docx/pdf) → OCR fallback chain → 500/50 chunking → Bailian embeddings → pgvector retrieval → rerank (falls back to RRF) → streamed QA (`app/services/rag_service.py`) |
+| Report Center | `/api/v1/reports` | List / detail / export (md, html) / delete / standalone generation, isolated per user (`app/api/v1/routes/report.py`) |
+| Fire Visual Recognition | `/api/v1/vision` | Image upload → qwen-vl series recognition → history management → original image review (`app/api/v1/routes/media.py`) |
+| Speech | `/api/v1/vision` | TTS synthesis (qwen3-tts-flash) + ASR recognition (qwen3-asr-flash), provider switchable aliyun/amd |
+| GIS Data Service | `/api/v1/dashboard` | Four GeoJSON feeds (historical fires / predicted risk / region boundaries / emergency resources) for the frontend map, plus dashboard summary stats (`app/services/data_service.py`) |
+| System Administration | `/api/v1/admin` | Health check, model capability matrix & circuit-breaker view, runtime config hot update (masked echo), connectivity tests, logs, user management, Bailian model catalog & quota (`app/api/v1/routes/admin.py`) |
+| Auth & Session | `/api/v1/auth` | Register / login (throttled) / logout (token_version revocation) / profile / password change (`app/core/security.py`, `app/core/session.py`, `app/core/ratelimit.py`) |
 
+## System Architecture
+
+Five layers: routes (thin shells), orchestration (LangGraph + agents), services (business logic), data (ORM + repositories), cross-cutting (config/LLM/security/observability). Every LLM call must go through the unified layer `llm_invoker` — only then do retries, circuit breaking and provider fallback work globally.
+
+```mermaid
+flowchart TB
+    FE["Frontend Vue 3 + OpenLayers<br/>fire_agent_front"] -->|"HTTP / SSE"| NGINX["Nginx reverse proxy<br/>/api forwarded · SSE buffering off<br/>/tianditu strips Referer"]
+
+    NGINX --> API["FastAPI app/main.py<br/>:8000"]
+
+    subgraph L1["Routes · app/api/v1/routes/ · 8 thin groups"]
+        R1[auth] --- R2[dashboard] --- R3[query] --- R4[rag]
+        R5[agent] --- R6[reports] --- R7[vision/media] --- R8[admin]
+    end
+
+    subgraph L2["Orchestration"]
+        ORCH["OrchestratorAgent<br/>LangGraph StateGraph<br/>app/agents/orchestrator_agent.py"]
+        A1[DataAgent] --- A2[GisAgent] --- A3[RagAgent] --- A4[ReportAgent] --- A5[ReviewAgent]
+        WF["app/workflows/agent_workflow.py<br/>streamed execution + SSE frame emission"]
+        ORCH --> A1 & A2 & A3 & A4 & A5
+    end
+
+    subgraph L3["Services · app/services/"]
+        S1[QueryService<br/>intent→SQL→narrative] --- S2[RagService<br/>chunk/retrieve/QA] --- S3[DataService<br/>GIS evidence outlet]
+    end
+
+    subgraph L4["Data Layer"]
+        REPO["app/repositories/<br/>fire / report repositories"] --- ORM["app/models/ · 13 tables<br/>SQLAlchemy ORM"]
+        PG[("PostgreSQL 16<br/>+ PostGIS 3.4<br/>+ pgvector")]
+        ORM --> PG
+    end
+
+    subgraph L5["Cross-cutting · app/core/"]
+        C1[config] --- C2[security/session] --- C3[ratelimit/redact]
+        C4["llm.py + llm_invoker.py<br/>5 providers × 6 capabilities<br/>retry + circuit breaker + fallback chain"] --- C5[checkpointer<br/>PostgresSaver] --- C6[observability<br/>Langfuse] --- C7[mcp_client] --- C8[reranker/memory_store/uploads]
+    end
+
+    API --> L1
+    R5 --> WF --> ORCH
+    R3 --> S1
+    R4 --> S2
+    R1 & R8 --> C2 & C3
+    A1 & A2 --> S3 --> REPO
+    A3 --> S2
+    A1 & A2 & A3 & A4 & A5 -.->|"single outlet"| C4
+    ORCH --> C5
 ```
-┌──────────────────────────────────────────────────────────────┐
-│                    Vue 3 frontend (SPA)                      │
-│  Dashboard / Query / Knowledge Base / Agent / Reports / Admin │
-└───────────────┬──────────────────────────┬───────────────────┘
-                │ REST (JSON envelope)      │ SSE (fetch stream + Authorization header)
-┌───────────────▼──────────────────────────▼───────────────────┐
-│                     FastAPI (/api/v1)                        │
-│ dashboard │ query │ rag │ agent │ reports │ admin │ auth │ vision │
-├──────────────────────────────────────────────────────────────┤
-│ services : data / query / rag                                 │
-│ agents   : orchestrator (LangGraph, 8 nodes)                 │
-│ core     : llm / llm_invoker / reranker / memory_store /     │
-│            mcp_client / observability / amd_directory        │
-├──────────────────────────────────────────────────────────────┤
-│ PostgreSQL + PostGIS (13 business tables / pgvector)          │
-│ File storage (KB_UPLOAD_DIR originals) / recognition images   │
-└──────────────────────────────────────────────────────────────┘
-        │                    │                    │
-   Alibaba Bailian      AMD GPU Cloud        Ollama / LongCat / coarena
-   (LLM/Embedding/      (text/vision/         (local or third-party
-    Vision/ASR/TTS)      speech/ocr)            OpenAI-compatible)
+
+**Layering rules** (violating them breaks the reliability design):
+
+1. Routes never write SQL or prompts; services never touch HTTP; agents never open DB sessions directly.
+2. All LLM calls must go through `llm_invoker` — no direct provider SDK calls. Retries, circuit breakers, fallback chains and token accounting only work there.
+3. All outbound logs pass `redact`; all config echo passes `mask_secret`.
+4. Parallel nodes return only deltas (`steps` / `knowledge_results` use the `operator.add` reducer), never full lists, to prevent parallel write conflicts.
+
+## Multi-Agent Workflow
+
+`OrchestratorAgent` assembles **eight nodes** in a LangGraph `StateGraph`. `parse_task` uses an LLM to produce a structured plan (`TaskPlan`); downstream nodes execute or skip per plan (skip = no-op node, preserving join-barrier correctness).
+
+```mermaid
+flowchart TB
+    START(("Start")) --> PARSE["1 parse_task<br/>LLM structured planning → TaskPlan"]
+    PARSE --> ROUTE{"Conditional routing<br/>reads parsed_intent.plan"}
+
+    ROUTE -->|"plan has query_data"| QD["2 query_data<br/>DataAgent · history/predict retrieval"]
+    ROUTE -->|"plan has retrieve_knowledge"| RK["2 retrieve_knowledge<br/>RagAgent · vector search + rerank"]
+    ROUTE -->|"neither"| JOIN
+
+    QD --> JOIN["4 join barrier"]
+    RK --> JOIN
+    JOIN --> GIS{"5 analyze_gis<br/>plan includes GIS analysis?"}
+    GIS -->|"yes"| GISEX["GisAgent · spatial evidence<br/>PostGIS buffer/statistics"]
+    GIS -->|"no (no-op)"| GR
+    GISEX --> GR["6 generate_report<br/>ReportAgent · streamed generation<br/>thoughts + body token by token"]
+    GR --> REV{"7 review_report<br/>low-temperature review + hard guardrails"}
+    REV -->|"0 issues: pass"| GATE
+    REV -->|"issues and rounds<2<br/>return with feedback"| GR
+    REV -->|"review itself failed<br/>degraded → human"| GATE
+    GATE["8 approval_gate<br/>LangGraph interrupt pause<br/>HITL waits for human decision"]
+    GATE -->|"approve"| DONE(("Report finalized"))
+    GATE -->|"edit: edited content<br/>becomes final"| DONE
+    GATE -->|"reject + feedback:<br/>revisions reset"| GR
+
+    style PARSE fill:#e8f4fd,stroke:#2196f3
+    style QD fill:#e8f8ee,stroke:#4caf50
+    style RK fill:#e8f8ee,stroke:#4caf50
+    style GATE fill:#fff7e6,stroke:#ff9800
+    style DONE fill:#e8f8ee,stroke:#4caf50
 ```
 
-**Core capabilities**:
+**Three loops and tri-state semantics**:
 
-- **Multi-agent orchestration**: LangGraph `StateGraph` with 8 nodes, parallel fan-out/join, reflection retries, report review loop and HITL interrupt/resume.
-- **Streaming delivery**: agent task SSE node-level progress + report deltas; RAG Q&A SSE typewriter.
-- **Five LLM providers**: unified `llm_invoker` with retry / circuit breaker / provider-chain fallback / rule-based fallback.
-- **AMD four capability classes**: LLM / vision / speech / OCR, switchable from the admin UI.
-- **Knowledge base**: four-layer PDF extraction + Chinese-aware chunking + hybrid retrieval + rerank + Adaptive RAG + full-text and original-file endpoints.
-- **Observability & quality**: Langfuse tracing, golden-set regression evaluation, AgentGauntlet chaos injection.
+| Mechanism | Rule | Failure semantics |
+| --- | --- | --- |
+| Review loop | `review_report` reviews with a low-temperature LLM + `ReviewVerdict` hard guardrails; on failure it returns to `generate_report` with `issues`/`suggestion`, **max 2 rounds** (`revisions` counter) | >2 rounds → forced into approval carrying the latest review opinion |
+| Tri-state review | 0 issues = pass; issues & rounds <2 = return for rewrite; **review call itself failing = degraded, pipeline not blocked, escalated to human** | Review failure is not system failure |
+| Approval actions | `approve` finalizes; `edit` — the user-edited content **becomes the final report directly**; `reject` rewrites with `rejection_feedback` and resets `revisions` to zero | `AGENT_REQUIRE_APPROVAL=False` bypasses the gate |
+| Reflective retry | When `query_data` returns empty, the LLM reflects and relaxes parameters (year/month/city/view) and retries, max 2 rounds | Still empty → the report honestly states the data gap |
 
----
+Concurrency contract: `steps` / `knowledge_results` are declared `Annotated[list, operator.add]`; parallel-wave nodes (query_data ∥ retrieve_knowledge, isomorphic parallelism) return deltas only; the `status` key is written solely by `parse_task` ("parsed") and `generate_report`/`approval_gate` ("completed"); conditional routing reads only `parsed_intent.plan`, never `status`.
 
-## 2. Tech Stack
+## Full Timeline of One Task
 
-| Category | Dependency | Version | Purpose |
-| -------- | ---------- | ------- | ------- |
-| Web framework | FastAPI | 0.115.0 | Routing / DI / docs |
-| ASGI | uvicorn | — | Runtime |
-| ORM | SQLAlchemy | 2.0.35 | Models & sessions |
-| Spatial | GeoAlchemy2 | 0.15.1 | PostGIS geometry fields |
-| Database | PostgreSQL + PostGIS | 16 / 3.x | Business & spatial data |
-| Vector | pgvector | 0.3.6 | KB chunk embeddings |
-| Driver | psycopg[binary] | 3.3.6 | PostgreSQL connection |
-| Orchestration | langgraph | 0.2.64 | StateGraph / interrupt / checkpointer |
-| LLM framework | langchain | 0.3.17 | Prompts / tools / callbacks |
-| OpenAI compatible | langchain-openai | 0.3.0 | AMD / LongCat / Ollama / coarena |
-| Bailian SDK | dashscope | 1.27.7 | Bailian LLM / Embedding / ASR / TTS |
-| Checkpoint | langgraph-checkpoint-postgres | 2.0.15 | PostgresSaver (falls back to MemorySaver) |
-| PDF | pdfplumber / pypdf / PyMuPDF | — | Three extraction layers |
-| OCR | rapidocr-onnxruntime | — | Local OCR fallback |
-| Observability | langfuse | 4.15.4 | LLM tracing |
-| MCP | mcp / langchain-mcp-adapters | 2.2.0 / 0.2.0 | AMap weather tool (stdio) |
-| Testing | pytest | 9.1.1 | Regression evaluation |
+The complete message flow from clicking "Start Task" to a finalized report (SSE frame protocol and checkpoint resume included):
 
-> `requirements.txt` was synced on 2026-10-02; AgentGauntlet is a local evaluation package and is not a deployment dependency.
+```mermaid
+sequenceDiagram
+    participant U as User (frontend)
+    participant API as FastAPI /api/v1/agent
+    participant G as LangGraph graph
+    participant L as llm_invoker (breaker/fallback)
+    participant DB as PostgreSQL (business + checkpoints)
 
----
-
-## 3. Project Structure
-
+    U->>API: POST /tasks {query}
+    API->>DB: insert agent_tasks (status=running) + thread_id
+    API->>G: astream(thread_id, config)
+    Note over G: PostgresSaver persists a checkpoint per node
+    G->>L: parse_task structured call
+    L-->>G: TaskPlan
+    par thought stream
+        G-->>API: step/think frames (thoughts accumulate across all rounds)
+    and parallel evidence
+        G->>L: query_data ∥ retrieve_knowledge (isomorphic parallel)
+        L-->>G: data_results / knowledge_results (delta)
+    end
+    G->>G: join → analyze_gis (per plan) → generate_report
+    G-->>API: report_delta frames (body token stream) + report_snapshot
+    G->>G: review_report tri-state
+    alt pass or degraded
+        G->>DB: interrupt persisted (awaiting_approval)
+    else return for rewrite
+        G->>G: rewrite ≤2 rounds
+    end
+    G-->>API: approval frame (frontend opens approval panel)
+    API-->>U: SSE push + ": ping" heartbeat (15s)
+    U->>API: POST /tasks/{id}/resume {approve|edit|reject}
+    API->>G: Command(resume=decision) resumes from checkpoint
+    G-->>API: report/error frame
+    API->>DB: final state persisted + analysis_reports archived
+    Note over API,DB: lost connection → orphan sweeper marks abandoned<br/>reconnect → GET /tasks/{id}/stream replays from checkpoint
 ```
+
+SSE frame protocol (`data: {"type": ..., ...}`, frames separated by blank lines):
+
+| Frame | Timing | Payload |
+| --- | --- | --- |
+| `step` | each node start/end | step_name, status, output summary |
+| `think` | report thought-stream delta | delta text; thoughts **accumulate across all rounds per task** |
+| `think_reset` | rewrite round begins | frontend clears the current thought panel |
+| `report_delta` | report body delta | delta text (`LLM_STREAM_ENABLED=True`) |
+| `report_snapshot` | periodic full body | entire body (for reconnect/reconciliation) |
+| `approval` | approval gate reached | report draft + review opinion; frontend renders the approval panel |
+| `report` | finalized | final markdown + metadata |
+| `error` | node failure | message + stage; body ≥600 chars adopts the partial draft |
+| `: ping` | every 15s | comment-line heartbeat preventing idle proxy disconnects |
+
+## Tech Stack
+
+| Layer | Technology | Version / Notes |
+| --- | --- | --- |
+| Web framework | FastAPI + Uvicorn | Pydantic v2 settings, SSE via `StreamingResponse` |
+| Agent orchestration | LangGraph | `StateGraph` 8 nodes + `interrupt` HITL + `PostgresSaver` checkpoints |
+| LLM access | OpenAI-compatible protocol | 5 providers: aliyun (Bailian) / amd / ollama / longcat / coarena |
+| Database | PostgreSQL 16 | PostGIS 3.4 (SRID 4326 spatial queries) + pgvector (RAG vectors) |
+| ORM / migration | SQLAlchemy + Alembic | startup-time `ensure_columns` self-healing fallback |
+| Auth | bcrypt + JWT (HS256) | `token_version` revocation + 15h sliding session |
+| Spatial data | GeoAlchemy2 / shapely | fire points, boundaries, buffer analysis |
+| Observability | Langfuse (self-hosted, optional) | degrades to plain logging when `LANGFUSE_ENABLED=False` |
+| Tool-based data source | MCP (Amap weather read-only server, optional) | auto-skips on dependency/call failure |
+| Document parsing | local MinerU2.5-Pro → cloud enhancement → RapidOCR | three-level OCR fallback |
+
+## Project Layout
+
+```text
 fire_agent_back/
 ├── app/
-│   ├── main.py                     ← lifespan: create_all → idempotent column patching → seed admin/123456 →
-│   │                                  startup self-healing (running → failed + zombie step cleanup); CORS; 8 routers
-│   ├── core/
-│   │   ├── config.py               ← all settings (VERSION = "1.0.1"), REPORT_FOOTER
-│   │   ├── database.py             ← Engine / SessionLocal / get_db
-│   │   ├── security.py             ← JWT sign/verify, password hashing
-│   │   ├── llm.py                  ← get_llm / get_embedding / get_vision_llm /
-│   │   │                              transcribe_audio / synthesize_speech / amd_ocr_pdf
-│   │   ├── llm_invoker.py          ← retry (1s/2s/4s) ×3, breaker (3 failures/60s), provider chain, audit
-│   │   ├── reranker.py             ← qwen3-rerank with RRF fallback
-│   │   ├── memory_store.py         ← PostgresStore preference memory (disabled on failure)
-│   │   ├── mcp_client.py           ← lazy MCP + get_weather_for_city
-│   │   ├── observability.py        ← Langfuse CallbackHandler
-│   │   └── amd_directory.py        ← live AMD tokenfactory catalog crawler
-│   ├── api/v1/routes/
-│   │   ├── dashboard.py
-│   │   ├── query.py
-│   │   ├── rag.py
-│   │   ├── agent.py                ← tasks / SSE / capabilities / status
-│   │   ├── report.py
-│   │   ├── admin.py                ← built-in model catalogs & quota snapshots
-│   │   ├── auth.py
-│   │   └── media.py                ← vision / speech (mounted at /api/v1/vision)
-│   ├── agents/
-│   │   ├── orchestrator_agent.py   ← LangGraph orchestration (8 nodes + fallback nodes + graph builder)
-│   │   ├── data_agent.py           ← DataAgent: data-query node
-│   │   ├── gis_agent.py            ← GisAgent: GIS analysis node
-│   │   ├── rag_agent.py            ← RagAgent: knowledge retrieval node
-│   │   └── report_agent.py         ← ReportAgent: report generation / review
-│   ├── services/
-│   │   ├── data_service.py         ← dashboard data queries (wraps FireRepository)
-│   │   ├── query_service.py        ← intent parsing (llm / keyword) + executors
-│   │   └── rag_service.py          ← upload / extract / chunk / retrieve / rerank / generate
-│   ├── models/                     ← 13 business tables
-│   ├── schemas/                    ← Pydantic (admin / agent / common / dashboard / query / rag / report / user)
-│   ├── repositories/               ← fire_repository / report_repository
-│   └── utils/
-├── mcp_server/weather_server.py    ← FastMCP stdio: AMap geo → adcode → weather
-├── scripts/
-│   ├── init_db.py
-│   ├── import_fire_points.py / import_predict_risks.py / import_region_boundaries.py
-│   ├── run_all_imports.py
-│   ├── eval_regression.py          ← golden-set regression evaluation
-│   └── golden_set.json
-├── migrations/                     ← SQL migrations
-├── sql/public.sql
-├── docker-compose.yml              ← db / backend / frontend (+ optional langfuse profile)
-├── Dockerfile
-├── requirements.txt
-└── .env.example
+│   ├── main.py                 # FastAPI entry: 4-step lifespan + middleware stack + 8 route groups
+│   ├── core/                   # cross-cutting layer
+│   │   ├── config.py           #   all settings (overridable via .env)
+│   │   ├── database.py         #   engine / SessionLocal / get_db
+│   │   ├── security.py         #   bcrypt / JWT / token_version / get_current_user
+│   │   ├── session.py          #   15h sliding session middleware (X-Token-Refresh) + boot self-check
+│   │   ├── ratelimit.py        #   login throttling: IP+user 5/5min lock 15min, 20 accounts/IP/window
+│   │   ├── llm.py              #   provider registry + capability matrix + circuit breakers
+│   │   ├── llm_invoker.py      #   unified call layer: timeout/retry/breaker/fallback/accounting/streaming
+│   │   ├── checkpointer.py     #   PostgresSaver checkpoints (HITL resume)
+│   │   ├── redact.py           #   log redaction + mask_secret
+│   │   ├── uploads.py          #   upload whitelist (extension + magic bytes + size)
+│   │   ├── report_channels.py  #   per-task in-process queues + orphan sweeper
+│   │   ├── mcp_client.py       #   Amap weather MCP (optional, auto-skip)
+│   │   └── observability.py    #   Langfuse wrapper (degrades to logging)
+│   ├── api/v1/routes/          # 8 route groups: auth / dashboard / query / rag / agent /
+│   │                           #   report / media (vision) / admin
+│   ├── agents/                 # orchestrator_agent + data / gis / rag / report agents
+│   ├── workflows/              # agent_workflow.py: streamed execution + SSE emission
+│   ├── services/               # query_service / rag_service / data_service
+│   ├── repositories/           # fire_repository / report_repository
+│   └── models/                 # 13 SQLAlchemy ORM tables
+├── alembic/                    # migrations (prod); dev relies on create_all + ensure_columns
+├── scripts/                    # 8 ops/import scripts (run_all_imports.py etc.)
+├── tests/                      # pytest suite (8 tests incl. review tri-state, replay, dashboard fields)
+├── docker-compose.yml          # backend + db + frontend (+ --profile observability: Langfuse :3000)
+├── nginx.conf                  # /api SSE no-buffer 1800s · /tianditu strips Referer
+├── README.md / README.en.md    # onboarding (CN / EN)
+├── 后端.md / 后端.en.md        # per-module design doc (CN / EN)
+└── 整体实现.md                 # full-stack walkthrough
 ```
 
----
-
-## 4. Data Model
-
-**13 business tables**:
-
-| # | Table | Description |
-| - | ----- | ----------- |
-| 1 | `users` | username / email / password_hash / role (admin \| user) |
-| 2 | `fire_points` | Historical fire points (lat/lon, brightness, confidence, time, province/city/county) |
-| 3 | `fire_risks` | Predicted risk (Year / Month / Day / City / Final_Fire_Index / Pred_Fire_Count / Risk_Score / Pred_Fire_Risk) |
-| 4 | `regions` | Administrative boundaries (PostGIS geometry, prefecture / county) |
-| 5 | `resources` | Emergency resources (teams / supplies / locations) |
-| 6 | `agent_tasks` | status / query / parsed_intent / report_id / llm_provider / llm_model / llm_tokens / llm_degraded / user_id / timestamps |
-| 7 | `agent_task_steps` | step_name / status / detail / timestamps; incremental upsert on `(task_id, step_name)` |
-| 8 | `analysis_reports` | report_type / title / content / summary / llm_provider / llm_model / llm_tokens / llm_degraded / user_id / soft-delete flags |
-| 9 | `kb_documents` | filename / file_type / file_path / category / chunk_count / user_id |
-| 10 | `kb_chunks` | content / embedding / index |
-| 11 | `query_history` | query / result JSON, deduplicated per user + text |
-| 12 | `rag_history` | query / answer / sources / result JSON |
-| 13 | `vision_history` | image path / Markdown result / timestamps |
-
----
-
-## 5. API Reference
-
-Base path `/api/v1`. **Every endpoint except `/`, `/health`, `/auth/login`, `/auth/register` and `/dashboard/summary` requires `Authorization: Bearer <JWT>`.** `/dashboard/summary` is the only deliberately anonymous business endpoint (the public portal and login page show real aggregate counters before sign-in; it returns aggregates only, never per-row data). Auth requirements are enforced statically by `scripts/check_auth_coverage.py`: all 62 routes must declare their policy explicitly, and a new undeclared endpoint fails the check.
-
-### 5.1 Dashboard (`/dashboard`)
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| GET | `/dashboard/history-fires` | Historical fire points (limit / time / area filters, default cap 5000) |
-| GET | `/dashboard/predict-risks` | Predicted risk (daily / monthly, filtered by Year-Month-Day) |
-| GET | `/dashboard/summary` | Aggregate statistics |
-
-### 5.2 Smart Query (`/query`)
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| POST | `/query/parse` | Parse only, does not execute |
-| POST | `/query/execute` | Parse + execute + persist (dedup per user + text) |
-| GET | `/query/history` | History (per-user isolation) |
-| GET | `/query/history/{history_id}` | Detail (full result replay) |
-| DELETE | `/query/history` | Clear history |
-| DELETE | `/query/history/{history_id}` | Delete one entry |
-
-### 5.3 Knowledge Base (`/rag`)
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| POST | `/rag/ask` | RAG answer (Adaptive, persisted) |
-| POST | `/rag/ask/stream` | Streaming RAG (SSE: `meta` → `delta` → `done`, partial answers not persisted) |
-| GET | `/rag/history` | Q&A history |
-| GET | `/rag/history/{history_id}` | Q&A detail |
-| DELETE | `/rag/history` | Clear |
-| DELETE | `/rag/history/{history_id}` | Delete one |
-| POST | `/rag/documents` | Upload (FormData: file + category) |
-| GET | `/rag/documents` | List (includes file_type / chunk_count) |
-| GET | `/rag/documents/{doc_id}/content` | Full text (chunks concatenated, owner/admin only) |
-| GET | `/rag/documents/{doc_id}/file` | Original file (FileResponse, RFC 5987 name, inline) |
-| DELETE | `/rag/documents/{doc_id}` | Delete (cascades chunks) |
-
-### 5.4 Agent (`/agent`)
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| GET | `/agent/tasks` | Task list (owner isolation / admin all, limit 50, joins report model + `progress`/`elapsed_seconds`/`total_tokens`) |
-| GET | `/agent/tasks/{task_id}` | Detail (steps + report + llm_used + audit + `elapsed_seconds` / `total_tokens`, `null` when unavailable) |
-| DELETE | `/agent/tasks/{task_id}` | Delete task (cascades steps) |
-| POST | `/agent/tasks` | Create task (returns task_id immediately, runs in background) |
-| POST | `/agent/tasks/{task_id}/resume` | Approval resume (approve / edit / reject). Gate-not-ready / duplicate submits return **409 + semantic code**: `approval_not_ready` / `already_resumed` / `approval_busy` / `task_finished` / `checkpoint_unavailable` (refused when checkpoint degraded to MemorySaver) / `task_busy` (per-task resume lock) |
-| GET | `/agent/tasks/{task_id}/stream` | SSE (auth via `Authorization` header, **token never in the URL**): `report_snapshot` (first frame on (re)connect, replays this round's text/thinking) / `step` / `report_think` (with `run`) / `think_reset` (loop truncation) / `approval` / `report_delta` / `report` / `error` |
-| GET | `/agent/capabilities` | Capability manifest (real runtime state) |
-| GET | `/agent/status` | Status of the 6 agents (including Reviewer) |
-
-### 5.5 Reports (`/reports`)
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| GET | `/reports/list` | List (page / page_size / report_type) |
-| GET | `/reports/{report_id}` | Detail |
-| POST | `/reports/generate` | Generate a report directly (bypasses agent orchestration) |
-| DELETE | `/reports/{report_id}` | Delete (user soft delete / admin global soft delete) |
-| GET | `/reports/export/{report_id}` | Export (`format=md\|html`) |
-
-### 5.6 Admin (`/admin`, admin only)
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| GET | `/admin/config` | Read config (API keys masked as `key[:3] + "****" + key[-3:]`) |
-| POST | `/admin/config` | Save config (writes `.env` + `setattr` hot reload, skips masked values) |
-| POST | `/admin/test/db` | Database connection test |
-| POST | `/admin/test/llm` | Real LLM invoke test |
-| GET | `/admin/llm/models?provider=` | Model catalog (`aliyun\|amd\|ollama\|longcat\|coarena`) |
-| GET | `/admin/bailian/quota` | Bailian free-tier quota snapshot |
-| GET | `/admin/status` | System status (DB / LLM / models / 6 agents) |
-| GET | `/admin/logs?limit=` | Logs (200-entry ring buffer) |
-| GET | `/admin/users` | User list |
-| PUT | `/admin/users/{user_id}/role` | Change role (self-change blocked) |
-| DELETE | `/admin/users/{user_id}` | Delete user (self-delete blocked; purges owned data) |
-
-### 5.7 Auth (`/auth`)
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| POST | `/auth/register` | Register and sign in |
-| POST | `/auth/login` | Login, returns `access_token` + `user` |
-| GET | `/auth/me` | Current user |
-| PUT | `/auth/me` | Update email |
-| PUT | `/auth/me/password` | Change password (old password verified; revokes old tokens) |
-
-- **15-hour sliding session**: `exp = iat + 15h`; every authenticated response may carry `X-Token-Refresh` (exposed via CORS `expose_headers`) and the frontend replaces its token when there is real user activity — you only sign in again after 15 hours of inactivity;
-- **Revocation**: `users.token_version` (the `tv` claim) must match; legacy tokens without `tv` count as 0, so deploying does not log everyone out.
-
-### 5.8 Vision & Speech (`/vision`)
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| POST | `/vision/analyze` | Fire-image recognition (vision model, persisted) |
-| GET | `/vision/history` | Recognition history |
-| GET | `/vision/history/{rec_id}` | One record |
-| DELETE | `/vision/history/{rec_id}` | Delete record |
-| GET | `/vision/image/{rec_id}` | Authenticated image binary |
-| POST | `/vision/audio/transcriptions` | ASR (wav upload) |
-| POST | `/vision/audio/speech` | TTS (returns audio binary) |
-
-### 5.9 Service info
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| GET | `/` | Service info (name / version / docs URL; `/docs` and `/redoc` are disabled when `ENV=production`) |
-| GET | `/health` | Health check |
-
----
-
-## 6. Agent Orchestration
-
-### 6.1 Graph
-
-```
-                    ┌─────────────┐
-                    │ parse_task  │  intent → TaskPlan (sub-task list)
-                    └──────┬──────┘
-              ┌────────────┴────────────┐
-              ▼                         ▼
-      ┌──────────────┐         ┌────────────────────┐
-      │  query_data  │         │ retrieve_knowledge │
-      └──────┬───────┘         └─────────┬──────────┘
-             ▼                           │
-      ┌──────────────┐                   │
-      │ analyze_gis  │                   │
-      └──────┬───────┘                   │
-             └────────────┬──────────────┘
-                          ▼
-                     ┌─────────┐
-                     │  join   │  merge parallel branches
-                     └────┬────┘
-                          ▼
-                 ┌─────────────────┐
-                 │ generate_report │  review notes / weather / preferences / stream deltas
-                 └────────┬────────┘
-                          ▼
-                 ┌─────────────────┐
-                 │  review_report  │  low-temperature review + hard guards, ≤2 rounds
-                 └────────┬────────┘
-                          ▼
-                 ┌─────────────────┐
-                 │  approval_gate  │  interrupt() human approval
-                 └────────┬────────┘
-                          ▼
-                         END
-```
-
-- **8 nodes**: `parse_task`, `query_data`, `analyze_gis`, `retrieve_knowledge`, `join`, `generate_report`, `review_report`, `approval_gate`.
-- **Parallel**: `query_data → analyze_gis` and `retrieve_knowledge` fan out, `join` merges; `analyze_gis` is a no-op when the plan has no GIS task.
-- **Reflection**: `parse_task` may emit a `QueryRetryPlan`; at most 2 rewrite rounds.
-- **Review (three states)**: `review_report` uses a low-temperature LLM plus hard guards (≥800 chars, required sections, real data):
-  - `passed`: review succeeded with no issues → goes to approval;
-  - `returned`: concrete issues found → rewrite, **at most 2 rounds**, then human review takes over (`forced`, `review_status=degraded`);
-  - `degraded`: review itself failed (LLM error / parse failure / rejection without concrete issues) → **no rewrite**, report goes straight to human approval (`review_status=degraded` + `degraded_reason`, step not marked failed).
-  - The verdict is persisted in step output as `review_status`; the frontend colors the three states accordingly.
-- **Two-round thinking**: `generate_report` streaming embeds loop detection (exact + bigram near-duplicate clusters × frequency + suffix blocks). On loop/limit hit, thinking is truncated at a sentence boundary (`think_reset` frame tells the frontend to drop the repeated tail) and a **second round starts immediately** (run+1, prompt injects the truncated summary and forbids repetition; budget 6k/150s for round 1, 12k/180s for round 2), at most 2 rounds; thinking is persisted per round in `thinking_rounds`.
-- **HITL**: `approval_gate` pauses via `langgraph.types.interrupt()`; `resume` supports three actions:
-  - `approve`: finalize the draft as-is;
-  - `edit`: finalize with edited `content`;
-  - `reject`: regenerate with a `comment`.
-- **Fallback**: `_make_fallback_nodes` template nodes run when no LLM is available (review auto-passes), so tasks still complete.
-
-### 6.2 Task state machine
-
-```
-running → awaiting_approval → running → completed
-                                   └──→ failed
-```
-
-- Task creation returns `task_id` immediately; `_spawn_task` runs in the background and `_bg_tasks` keeps a reference to prevent GC.
-- Every node transition upserts `agent_task_steps` on `(task_id, step_name)` (running pre-write + terminal overwrite).
-- `resume` is limited to the owner/admin and requires `awaiting_approval`.
-
-### 6.3 SSE protocol
-
-| Event `type` | Fields | Description |
-| ------------ | ------ | ----------- |
-| `report_snapshot` | `run` / `report` / `think` | **First frame on connect**: incremental copy of this round's report and thinking (so switching pages / refreshing mid-stream loses nothing; omitted when nothing produced yet) |
-| `step` | `step.step` / `step.status` / `step.output` | Node start (pre-written running row) / end (completed / failed / skipped) |
-| `report_think` | `run` / `text` | Thinking increments (`run` = generation round, increments on rewrite / second round) |
-| `think_reset` | `run` / `text` | Loop truncation: frontend replaces this round's live thinking with `text`, next run+1 starts a new round |
-| `report_delta` | `run` / `text` | Incremental report text |
-| `approval` | `data` | Awaiting approval with the task detail (incl. draft) |
-| `report` | `data` | Final full report (incl. steps) |
-| `error` | `message` | Execution error |
-
-- Historical steps are replayed on connect, followed by a `report_snapshot` frame (the backend keeps a per-task, per-round in-process copy of streamed text and drops it on terminal state);
-- Auth uses the `Authorization` header (the frontend reads a fetch stream, not `EventSource`; a token in the query string would land in Nginx access logs);
-- The stream waits 0.6s before closing to flush pending `report_delta`.
-- Max connection lifetime `_SSE_MAX_SECONDS = 1800`.
-- `X-Accel-Buffering: no` prevents Nginx buffering.
-
----
-
-## 7. LLM Access & Degradation
-
-### 7.1 Five providers
-
-| Provider | Config | Default model | Notes |
-| -------- | ------ | ------------- | ----- |
-| Alibaba Bailian | `LLM_API_KEY` / `LLM_API_BASE` | `qwen-plus` | LLM + Embedding + Vision + ASR + TTS primary path |
-| AMD GPU Cloud | `AMD_API_KEY` / `AMD_API_BASE` | `DeepSeek-V4-Flash` | OpenAI-compatible; four capability classes |
-| Ollama | `OLLAMA_API_BASE` | `qwen2.5:7b` | Local deployment |
-| LongCat | `LONGCAT_API_KEY` / `LONGCAT_API_BASE` | `LongCat-2.5-Preview` | OpenAI-compatible; static catalog + `/models` validation |
-| coarena | `COARENA_API_KEY` / `COARENA_API_BASE` | `gemini-3-8-flash` | OpenAI-compatible; keyless live catalog; the free list must be probed with the account key (all catalog prices show 0) |
-
-`ACTIVE_LLM_PROVIDER=aliyun|amd|ollama|longcat|coarena` selects the primary provider.
-
-### 7.2 Unified `llm_invoker`
-
-- **Retry**: exponential backoff 1s / 2s / 4s, up to 3 attempts.
-- **Circuit breaker**: 3 consecutive failures → 60s cooldown (`_Breaker`, exposed via `breaker_status()`).
-- **Fallback chain**: active provider first, then `aliyun → amd → ollama → longcat → coarena`.
-- **Rule fallback**: keyword/template logic when all providers fail, so tasks never hard-fail.
-- **Audit**: returns `provider` / `model` / `tokens` / `degraded`, persisted on tasks and reports.
-- Public functions: `invoke_llm`, `invoke_structured`, `stream_llm`.
-
-### 7.3 Capability routing
-
-| Capability | Config | Values | Default | Degradation |
-| ---------- | ------ | ------ | ------- | ----------- |
-| Vision | `VISION_PROVIDER` / `VISION_MODEL` | `aliyun` / `amd` | `aliyun` / `qwen-vl-plus` | Routed by `VISION_PROVIDER` (model must match the selected provider) |
-| ASR | `ASR_MODEL` | — | `qwen3-asr-flash` | Bailian data URI upload |
-| TTS | `TTS_PROVIDER` / `TTS_MODEL` | `aliyun` / `amd` | `aliyun` / `qwen3-tts-flash` | Bailian failure auto-falls back to AMD OmniVoice `/audio/speech` (wav) |
-| Document OCR | `OCR_PROVIDER` / `OCR_MODEL` | `local` / `amd` | `local` / `MinerU2.5-Pro` | AMD first, falls back to local RapidOCR |
-
-### 7.4 Admin model catalogs
-
-- **Bailian**: built-in `BAILIAN_FREE_MODELS` (5 categories, 30+ models) + live free-tier validation; `MODEL_CATEGORIES` / `BAILIAN_CONSOLE_URLS`; ordering free-first → longer validity → current → verified.
-- **AMD**: `app/core/amd_directory.py` crawls `developer.amd.com.cn` tokenfactory live (bootstrap POST + templates GET + per-card detail); capability keys `text/vision/speech/ocr`; tier mapping `dedicated` / no badge → `paid`, `limited` → `limited_free`, `free` → `free`; no cache, empty list on failure.
-- **LongCat**: static `LONGCAT_MODELS` (`LongCat-2.5-Preview`, `LongCat-2.0`) + `/models` validation.
-- **coarena**: `fetch_coarena_directory()` pulls `GET {base}/models` live without a key, but every model in the catalog shows pricing `"0"` — **list price ≠ free-tier eligibility**; the real free list is provisioned per account. `probe_coarena_free_tier()` probes with `max_tokens=1` calls (200 = free-usable, 402 = paid, 429 = free quota exhausted) and short-circuits once a 402 message ("Free accounts can use …") reveals the full list (max 6 probes). Probed free trio: **GPT-6 Luna (`gpt-6-luna`) / Gemini 3.8 Flash (`gemini-3-8-flash`) / DeepSeek V4.1 Flash 1017 (`deepseek-v4-1-flash-1017`)** — each 128K context / 16K output with vision, tools, JSON schema and reasoning efforts. The API also returns `free_verified_at` (probe timestamp) and `free_names`, rendered as a timestamped "probed free list" label in admin. `fetch_coarena_limits()` passes through `GET {base}/limits` (keyed) for today's usage. Free quota resets daily at 00:00 UTC; rate limit 30 req/min, 2 concurrent. Anthropic-protocol base: `https://coarena.ai/api`.
-- **Ollama**: `/models` listing only.
-- One-click switch: `POST /admin/config` writes `.env` and hot-reloads via `setattr`, no restart needed.
-
----
-
-## 8. RAG Pipeline
-
-```
-upload → extract → chunk → embed → persist
-                          │
-question → Adaptive classification ─┼── hybrid retrieval (vector + keyword)
-           (simple/complex)          │        └→ qwen3-rerank (RRF fallback)
-                                     │
-                                     └→ prompt (numbered citations) → LLM → answer + sources
-```
-
-- **Four-layer PDF extraction** (`_extract_pdf`): pdfplumber → pypdf → PyMuPDF (fitz) → OCR; garbled or scanned pages detected automatically.
-  - With `OCR_PROVIDER=amd`, `amd_ocr_pdf` runs first (page PNG → `/ocr` → Markdown, model `MinerU2.5-Pro`).
-  - Falls back to local `_ocr_pdf` (RapidOCR).
-- **Chunking**: Chinese-aware `_chunk_text`, size 500 / overlap 50 (`KB_CHUNK_SIZE` / `KB_CHUNK_OVERLAP`).
-- **Retrieval**: `retrieve()` returns `items` / `matched_chunks` / `method` (`hybrid` / `keyword` / `none`, optionally `+rerank`) / `reranked` / `keywords` / `vector_enabled`; `top_k` defaults to 5.
-- **Rerank**: `qwen3-rerank` (`RERANK_ENABLED` / `RERANK_MODEL`), falls back to RRF.
-- **Adaptive RAG**: `_classify_query_complexity` labels `simple` / `complex`; complex queries get up to 3 LLM rewrite rounds.
-- **Generation**: `_rag_prompt` requires numbered citations; `answer` is non-streaming and `answer_stream` is streaming.
-- **Stream protocol**: `meta` (sources / retrieval method) → `delta` → `done`; partial answers are not persisted (thread bridged via `asyncio.Queue`).
-- **Document reading**:
-  - `GET /documents/{id}/content`: concatenates chunks in order.
-  - `GET /documents/{id}/file`: `FileResponse` with RFC 5987 filename, `inline` for in-page preview.
-
----
-
-## 9. Memory · Tools · Observability · Evaluation · Red Teaming
-
-| Capability | Implementation | Degradation |
-| ---------- | -------------- | ----------- |
-| Preference memory | `app/core/memory_store.py`, `PostgresStore`, namespace `("prefs", "user-{id}")`, key `analysis`; `_PrefExtract` extracts cities / period; persisted after a task, injected by ReportAgent | Failure sets `_store_disabled`; main flow unaffected |
-| Checkpointer | `PostgresSaver` (`langgraph-checkpoint-postgres`) | Falls back to `MemorySaver` |
-| MCP tool | `app/core/mcp_client.py` lazily loads `MultiServerMCPClient` (stdio `mcp_server.weather_server`); `get_weather_for_city` returns an empty string on failure | Reports skip weather when MCP is unavailable |
-| Observability | `app/core/observability.py`: `build_callback_config(task_id, thread_id)` → Langfuse `CallbackHandler` | Returns `None` when disabled or no keys |
-| Evaluation | `scripts/golden_set.json` + `scripts/eval_regression.py`; `/agent/capabilities` reports golden-case count | Skipped without an LLM |
-| Red teaming | `GAUNTLET_CHAOS` / `GAUNTLET_FAULTS_PATH` / `GAUNTLET_SEED` / `GAUNTLET_SYS_CANARY`; `_chaos_wrap` injects faults, `_guard_canary_output` blocks canary leaks | All off by default; no production impact |
-
----
-
-## 10. Startup & Configuration
-
-### 10.1 Startup sequence (lifespan)
-
-1. `Base.metadata.create_all`.
-2. **Idempotent column patching**: `kb_documents.user_id`; `analysis_reports.user_id / llm_provider / llm_model / llm_tokens / llm_degraded`; `agent_tasks.user_id`; `query_history.result`; `rag_history.result`.
-3. Seed admin `admin / 123456` (skipped if present).
-4. **Startup self-healing**:
-   - all `running` tasks are marked `failed` ("服务重启导致任务中断，请重新发起任务");
-   - zombie `running` step rows are cleaned up;
-   - `awaiting_approval` tasks are preserved and can still be approved.
-5. Mount 8 routers; CORS defaults to `5173` / `4173`.
-
-### 10.2 Local startup
+## Quick Start
 
 ```bash
-cd fire_agent_back
-conda create -n fire_agent_back python=3.11 -y
-conda activate fire_agent_back
+# Prerequisites: Python 3.11+, PostgreSQL 16 with PostGIS + pgvector extensions
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-# prepare .env (see .env.example)
-python scripts/init_db.py            # create tables + seed (lifespan also does this)
-python scripts/run_all_imports.py    # import fire points / predictions / boundaries (optional)
+cp .env.example .env   # fill in DATABASE_URL / JWT_SECRET / LLM keys (never committed)
 
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-- Swagger: http://localhost:8000/docs
-- Health: http://localhost:8000/health
-
-### 10.3 Environment variables (defaults from `app/core/config.py`)
-
-| Variable | Default | Description |
-| -------- | ------- | ----------- |
-| `VERSION` | `1.0.1` | Service version |
-| `ENV` | `development` | `development` / `production`; production disables `/docs`, `/redoc` and enables the secret self-check |
-| `JWT_SECRET` | empty (blank in the example) | **You must supply a random value**: `python -c "import secrets;print(secrets.token_urlsafe(48))"`; production refuses to boot on empty / <32 bytes / a placeholder ever published in the repo |
-| `ADMIN_INIT_PASSWORD` | empty | Seed admin password on first init; **production refuses to start when empty**, development falls back to `123456` (local only) |
-| `CORS_ORIGINS` | `["http://localhost:5173","http://localhost:4173"]` | JSON array; must include the real frontend origin |
-| `DATABASE_URL` | `postgresql://postgres:postgres@localhost:5432/fire_agent` | PostGIS database |
-| `AMAP_KEY` | empty | AMap weather / MCP |
-| `ACTIVE_LLM_PROVIDER` | `aliyun` | `aliyun` / `amd` / `ollama` / `longcat` / `coarena` |
-| `LLM_API_KEY` / `LLM_API_BASE` | empty / Bailian default | Bailian |
-| `LLM_MODEL` | `qwen-plus` | Primary LLM |
-| `EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash` | Always Bailian |
-| `VISION_PROVIDER` / `VISION_MODEL` | `aliyun` / `qwen-vl-plus` | Vision recognition |
-| `ASR_MODEL` | `qwen3-asr-flash` | Speech transcription |
-| `TTS_PROVIDER` / `TTS_MODEL` | `aliyun` / `qwen3-tts-flash` | Speech synthesis |
-| `OCR_PROVIDER` / `OCR_MODEL` | `local` / `MinerU2.5-Pro` | Document OCR (`local` / `amd`) |
-| `AMD_API_KEY` / `AMD_API_BASE` / `AMD_MODEL` | empty / `https://developer.amd.com.cn/radeon/v1` / `DeepSeek-V4-Flash` | AMD GPU Cloud |
-| `OLLAMA_API_BASE` / `OLLAMA_MODEL` | `http://localhost:11434/v1` / `qwen2.5:7b` | Ollama |
-| `LONGCAT_API_KEY` / `LONGCAT_API_BASE` / `LONGCAT_MODEL` | empty / `https://api.longcat.chat/openai` / `LongCat-2.5-Preview` | LongCat |
-| `COARENA_API_KEY` / `COARENA_API_BASE` / `COARENA_MODEL` | empty / `https://coarena.ai/api/v1` / `gemini-3-8-flash` | coarena (Anthropic base `https://coarena.ai/api`) |
-| `QWEN3_8_*` | — | qwen3-8 time window |
-| `KB_UPLOAD_DIR` | `data/knowledge_base` | KB original files |
-| `KB_CHUNK_SIZE` / `KB_CHUNK_OVERLAP` | `500` / `50` | Chunking |
-| `KB_TOP_K` | `5` | Retrieval size |
-| `RERANK_ENABLED` / `RERANK_MODEL` | on / `qwen3-rerank` | Rerank |
-| `AGENT_REQUIRE_APPROVAL` | on | HITL approval switch |
-| `LLM_STREAM_ENABLED` | on | Report streaming deltas |
-| `PREFERENCES_ENABLED` | on | Preference memory |
-| `MCP_ENABLED` | on | MCP weather tool |
-| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST` | empty | Langfuse |
-| `GAUNTLET_CHAOS` / `GAUNTLET_FAULTS_PATH` / `GAUNTLET_SEED` / `GAUNTLET_SYS_CANARY` | `False` / empty / `42` / empty | AgentGauntlet red teaming |
-| `REPORT_FOOTER` | system name / developer / email / repos / demo / GitHub | Report footer |
-
-> `.env.example` covers the core items; for `LONGCAT_*`, `OCR_*` and `GAUNTLET_*`, the defaults above reflect the code and can be appended to `.env` directly.
-
----
-
-## 11. Docker Deployment
+Or with Docker Compose (three services, host ports bound to 127.0.0.1 only):
 
 ```bash
-# full stack (db + backend + frontend)
 docker compose up -d --build
-
-# with Langfuse (optional profile)
-docker compose --profile langfuse up -d --build
+# optional observability stack (Langfuse at :3000)
+docker compose --profile observability up -d
 ```
 
-- `db`: PostGIS image with a persistent volume.
-- `backend`: built from `Dockerfile`, depends on `db` health check, mounts `data/`.
-- `frontend`: built assets served by Nginx, `/api` reverse-proxied to backend.
-- Production must set `ENV=production` and a random `JWT_SECRET` in the same edit before restarting (otherwise the app refuses to boot or every session is invalidated), plus `ADMIN_INIT_PASSWORD`, database credentials and the `CORS_ORIGINS` allowlist; SSE requires unbuffered proxying.
+## Environment Variables
 
----
+All settings live in `app/core/config.py` (`Settings(BaseSettings)`), overridable via `.env`. **All secret-typed defaults are empty strings; no secret value ever enters the repository or documentation.** Key groups:
 
-## 12. FAQ
+| Group | Fields → defaults | Purpose |
+| --- | --- | --- |
+| Meta | `PROJECT_NAME="焰哨多Agent与可视化平台"` `VERSION="1.0.1"` `REPORT_FOOTER=…` | signature footer appended to every report |
+| Environment | `ENV="development"` | production triggers boot self-check + hides docs routes |
+| JWT | `JWT_SECRET=""` `JWT_ALGORITHM="HS256"` `ACCESS_TOKEN_EXPIRE_MINUTES=900` | empty default = refuses to boot in production; 900 min = 15h sliding session |
+| Seed admin | `ADMIN_INIT_PASSWORD=""` | unset → production refuses to create admin (no weak password persists) |
+| CORS | `CORS_ORIGINS=["http://localhost:5173","http://localhost:4173"]` | frontend origin whitelist |
+| Database | `DATABASE_URL="postgresql://…@localhost:5432/fire_agent"` | business + checkpoints share one DB |
+| Amap | `AMAP_KEY=""` | weather MCP source |
+| LLM master | `ACTIVE_LLM_PROVIDER="aliyun"` | one of aliyun/amd/ollama/longcat/coarena |
+| Bailian | `LLM_API_KEY=""` `LLM_API_BASE=""` `LLM_MODEL="qwen-plus"` `EMBEDDING_MODEL="qwen3.7-text-embedding-flash"` | embeddings pinned to Bailian |
+| Vision/speech | `VISION_PROVIDER="aliyun"` `VISION_MODEL="qwen-vl-plus"` `ASR_MODEL="qwen3-asr-flash"` `TTS_PROVIDER="aliyun"` `TTS_MODEL="qwen3-tts-flash"` | providers switchable aliyun/amd |
+| OCR | `OCR_PROVIDER="local"` `OCR_MODEL="MinerU2.5-Pro"` | first tier of the OCR fallback chain |
+| AMD | `AMD_API_KEY=""` `AMD_API_BASE="https://developer.amd.com.cn/radeon/v1"` `AMD_MODEL="DeepSeek-V4-Flash"` | — |
+| Ollama | `OLLAMA_API_BASE="http://localhost:11434/v1"` `OLLAMA_MODEL="qwen2.5:7b"` | no key needed |
+| LongCat | `LONGCAT_API_KEY=""` `LONGCAT_API_BASE="https://api.longcat.chat/openai"` `LONGCAT_MODEL="LongCat-2.5-Preview"` | LLM only |
+| coarena | `COARENA_API_KEY=""` `COARENA_API_BASE="https://coarena.ai/api/v1"` `COARENA_MODEL="gemini-3-8-flash"` | catalog fetched live |
+| Time window | `QWEN3_8_FLASH_START/END=""` | availability window for a specific model, empty = unlimited |
+| RAG | `KB_UPLOAD_DIR="data/knowledge_base"` `KB_CHUNK_SIZE=500` `KB_CHUNK_OVERLAP=50` `KB_TOP_K=5` | chunk / recall parameters |
+| Rerank | `RERANK_ENABLED=True` `RERANK_MODEL="qwen3.7-text-rerank"` | uses `LLM_API_KEY`; degrades to RRF |
+| Agent | `AGENT_REQUIRE_APPROVAL=True` `LLM_STREAM_ENABLED=True` `PREFERENCES_ENABLED=True` | HITL / streaming / preference-memory switches |
+| Observability | `LANGFUSE_ENABLED=False` `LANGFUSE_HOST="http://localhost:3000"` `LANGFUSE_PUBLIC_KEY/SECRET_KEY=""` | off or keyless → plain logging |
+| MCP | `MCP_ENABLED=True` | Amap weather read-only server; auto-skips on failure |
+| Red-team eval | `GAUNTLET_CHAOS=False` `GAUNTLET_FAULTS_PATH=""` `GAUNTLET_SEED=42` `GAUNTLET_SYS_CANARY=""` | eval harness only; the in-orchestrator hooks are intentionally disabled — zero impact on the normal service |
 
-| Problem | Solution |
-| ------- | -------- |
-| `relation does not exist` on startup | Run `python scripts/init_db.py`; lifespan also runs `create_all` and patches columns |
-| PostGIS extension missing | `CREATE EXTENSION postgis;` then re-run migrations / `sql/public.sql` |
-| All LLM calls fail | Check `ACTIVE_LLM_PROVIDER` and the matching key; use `/admin/test/llm`; inspect breaker status |
-| Agent task stuck in running | A restart marks it failed via self-healing; a runtime orphan sweeper (45s grace, 30s interval) also fails tasks left by `--reload` restarts |
-| Approval does nothing | The task must be `awaiting_approval`; `edit` requires `content`, `reject` requires `comment`; gate-not-ready / duplicates return 409 + `detail.code` (`approval_not_ready` / `already_resumed` / `approval_busy` / `task_finished` / `checkpoint_unavailable` / `task_busy`) |
-| Review shows "未完成 · 转人工" | When the review LLM errors / fails to parse / gives no concrete issues, it degrades via `review_status=degraded`: no rewrite, the report goes straight to human approval |
-| No SSE progress | Disable `proxy_buffering` in Nginx, raise `proxy_read_timeout`; ensure the request carries `Authorization` (**do not put the token in the URL**); a reconnect first receives `report_snapshot` with what was already streamed |
-| Uploaded document yields no text | Check the four-layer extraction logs; scanned PDFs need `OCR_PROVIDER=amd` or local RapidOCR |
-| TTS returns 402 / arrears | Bailian arrears propagate code + message; switch `TTS_PROVIDER=amd` |
-| Empty report / review rejected | Review guards require ≥800 chars, required sections, real data; after 2 rounds it forces through |
-| CORS errors | Add the frontend origin to `CORS_ORIGINS` (defaults 5173 / 4173) |
+## API Overview (58 Endpoints)
 
----
+Uniform envelope `{code, message, data}`; everything except register/login requires `Authorization: Bearer <JWT>`; user-owned data (history/reports/KB/tasks) is strictly isolated by `user_id`, admins see all.
 
-## 13. Version History
+**Auth `/api/v1/auth`** (`auth.py`)
 
-### Security hardening and streaming reliability (post-v1.0.1 iteration)
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/register` | register (unique username, bcrypt hash) |
+| POST | `/login` | login, throttled by `ratelimit`: 5 failures per (IP+username) in 5 min locks 15 min; ≤20 accounts per IP per window (credential stuffing defense) |
+| POST | `/logout` | logout: `token_version += 1` revokes every session |
+| GET / PUT | `/me` | read / update profile |
+| PUT | `/me/password` | change password (old password verified; all old sessions revoked) |
 
-**Security hardening**
+**Intelligent Query `/api/v1/query`** (`query.py`)
 
-- **Authorization sweep**: all 62 routes declare their auth policy explicitly, cross-checked against OpenAPI operations by `scripts/check_auth_coverage.py`; only `/`, `/health`, `/auth/login`, `/auth/register` and `/dashboard/summary` are anonymous (the last returns aggregates only).
-- **15-hour sliding session**: silent renewal via `X-Token-Refresh`; re-login is required only after 15 hours of inactivity. `users.token_version` revokes tokens on password change / deactivation.
-- **Secret self-check**: with `ENV=production` the app refuses to boot on an empty / under-32-byte / publicly known placeholder `JWT_SECRET`, and refuses a missing `ADMIN_INIT_PASSWORD`; `/docs` and `/redoc` are disabled in production.
-- **Upload triple validation** (size / extension / magic bytes); **log and error-message redaction** for API keys and tokens.
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/parse` | LLM intent parsing → structured params (history/predict/summary + year/month/city/view) |
+| POST | `/execute` | parse + SQL execution + narrative; success persists history (dedup per user per text, full result stored for replay) |
+| GET | `/history`, `/history/{id}` | history list / detail (per user) |
+| DELETE | `/history`, `/history/{id}` | bulk clear / single delete |
 
-**Streaming reliability**
+**Dashboard `/api/v1/dashboard`** (`dashboard.py`)
 
-- The report channel keeps a per-task, per-round in-process copy of streamed text and sends it as the first `report_snapshot` frame on every new connection: switching pages or refreshing mid-stream no longer loses what was already displayed. The copy is dropped on terminal state and capped by task count and characters.
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/history-fires` | historical fire points GeoJSON (filters: year/month/city/level) |
+| GET | `/predict-risks` | predicted fire-risk GeoJSON (GTWR 2025–2026) |
+| GET | `/summary` | dashboard summary stats (counts/distribution/five-level shares) |
 
-### Post-v1.0.1 iterations (current code state)
+**Knowledge Base `/api/v1/rag`** (`rag.py`)
 
-**LLM & capability expansion**
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/ask`, `/ask/stream` | RAG QA (full body / SSE streamed) |
+| POST | `/documents` | upload document (txt/md/docx/pdf whitelist) → parse → chunk → embed → store |
+| GET | `/documents`, `/documents/{id}/content`, `/documents/{id}/file` | list / content preview / original download |
+| DELETE | `/documents/{id}` | delete document and all chunks |
+| GET/DELETE | `/history`, `/history/{id}` | QA history management |
 
-- New **LongCat** provider: `LONGCAT_API_KEY` / `LONGCAT_API_BASE` / `LONGCAT_MODEL`; `llm_invoker` chain extended to four providers; admin static catalog + `/models` validation.
-- New **coarena** provider: `COARENA_API_KEY` / `COARENA_API_BASE` / `COARENA_MODEL`; fallback chain extended to five providers; keyless live model catalog + 1-token probing of the account-scoped daily-free list (all catalog prices are 0, so the 402 message is authoritative) + `/limits` usage passthrough; one-click model switch in admin.
-- **Detailed config-change logs**: `POST /admin/config` logs each change as "Chinese field label: old → new" (keys masked, booleans as on/off, providers as display names); no-op saves log "no changes". The frontend refetches run logs immediately after save/switch.
-- **AMD GPU Cloud four capability classes**: catalog crawl covers `text` / `vision` / `speech` / `ocr`, with free / limited-free / paid tiers.
-- New `TTS_PROVIDER` (Bailian failure auto-falls back to AMD OmniVoice `/audio/speech`), `OCR_PROVIDER` (AMD `MinerU2.5-Pro` → local RapidOCR).
-- TTS errors propagate arrears code + message.
+**Agent `/api/v1/agent`** (`agent.py`)
 
-**Knowledge base**
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/tasks` | start task (task row + thread_id, graph runs in background) |
+| GET | `/tasks/{id}/stream` | SSE subscription (frame protocol above; reconnect replays from checkpoint) |
+| POST | `/tasks/{id}/resume` | HITL decision: `approve` / `edit` / `reject` (with feedback) |
+| GET | `/tasks`, `/tasks/{id}` | task list / detail (with steps trace) |
+| POST | `/tasks/{id}/cancel`, `/tasks/{id}/retry` | cancel / retry |
+| DELETE | `/tasks/{id}` | delete task |
+| GET | `/capabilities` | provider capability matrix & availability |
+| GET | `/status` | orchestrator runtime status |
 
-- `GET /rag/documents/{id}/content`: full text by concatenating chunks.
-- `GET /rag/documents/{id}/file`: original file via `FileResponse` + RFC 5987 filename, inline preview and download.
-- Document list now includes `file_type` / `chunk_count`.
+**Report Center `/api/v1/reports`** (`report.py`)
 
-**Stability**
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/list`, `/{id}` | list / detail |
+| POST | `/generate` | standalone report generation (no agent pipeline) |
+| GET | `/export/{id}` | export md / html |
+| DELETE | `/{id}` | delete |
 
-- Startup self-healing: `running` tasks → `failed`, zombie `running` steps cleaned, `awaiting_approval` preserved.
-- Idempotent column patching extended to `agent_tasks.user_id`, `query_history.result`, `rag_history.result`, etc.
+**Vision & Speech `/api/v1/vision`** (`media.py`)
 
-**Quality & red teaming**
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/analyze` | upload image → vision model fire recognition → vision_history |
+| GET/DELETE | `/history`, `/history/{id}`, `/image/{id}` | recognition history / original image |
+| POST | `/audio/transcriptions` | ASR speech-to-text (qwen3-asr-flash) |
+| POST | `/audio/speech` | TTS text-to-speech (qwen3-tts-flash) |
 
-- AgentGauntlet settings and injection wrappers (`_chaos_wrap` / `_guard_canary_output`).
-- Golden-set regression evaluation and real runtime state via `/agent/capabilities`.
+**Administration `/api/v1/admin`** (`admin.py`; file-level fail-closed: non-admin role → whole file 403)
 
-### v1.0.1
+| Method | Path | Description |
+| --- | --- | --- |
+| GET / POST | `/config` | runtime config read / hot update (secret fields echoed via `mask_secret`) |
+| POST | `/test/db`, `/test/llm` | database / LLM connectivity tests |
+| GET | `/llm/models`, `/model-status` | model catalog / per-provider health & breaker states |
+| GET | `/bailian/quota` | Bailian model catalog & quota |
+| GET | `/status`, `/logs` | system health / runtime logs |
 
-- **Agent orchestration**: LangGraph 8 nodes, parallel fan-out/join, reflection retries, review loop, HITL `interrupt` / `resume`.
-- **Streaming**: task SSE node-level progress + `report_delta`; RAG `ask/stream`.
-- **LLM governance**: `llm_invoker` retry / breaker / provider-chain fallback / audit; AMD provider.
-- **RAG**: four-layer PDF extraction, hybrid retrieval, `qwen3-rerank`, Adaptive RAG, Q&A history.
-- **Enhancements**: PostgresStore preference memory, MCP AMap weather, Langfuse observability, golden-set evaluation.
-- **Operations**: Docker Compose full stack, startup column patching and seeding, CORS allowlist.
+## LLM Multi-Provider Access
 
-### v1.0.0
+- **Registry**: `llm.py` maps 5 providers × 6 capabilities (llm / vision / embedding / rerank / asr / tts). Embeddings are pinned to Bailian; the rest follow `*_PROVIDER` settings.
+- **Unified call layer** `llm_invoker.py`: per-call timeout on a thread pool → retry 3 times (1s/2s/4s backoff) → per-provider circuit breaker (`threshold=3, cooldown=60s`, half-open probe) → provider fallback chain `[ACTIVE_LLM_PROVIDER] + (aliyun, amd, ollama, longcat, coarena)` → token accounting per call. Streaming (`stream_llm`) shares the same breaker accounting.
+- Default models: `qwen-plus` (LLM), `qwen-vl-plus` (vision), `qwen3.7-text-embedding-flash` (embeddings), `qwen3.7-text-rerank` (rerank), `qwen3-asr-flash` (ASR), `qwen3-tts-flash` (TTS), `MinerU2.5-Pro` (local OCR), `DeepSeek-V4-Flash` (AMD), `qwen2.5:7b` (Ollama), `LongCat-2.5-Preview` (LongCat), `gemini-3-8-flash` (coarena).
 
-Initial release: dashboard data, smart query, knowledge-base RAG, basic agent orchestration, report center, admin, JWT auth, vision recognition.
+## RAG Knowledge Base
 
----
+Upload (whitelist validation) → document parsing with the OCR fallback chain (local MinerU2.5-Pro → cloud enhancement → RapidOCR) → 500-char chunks with 50-char overlap → Bailian embeddings → pgvector top-`KB_TOP_K` recall → `qwen3.7-text-rerank` precision re-ranking (falls back to RRF fusion on failure) → streamed answer with citations. QA history is persisted per user.
 
-*Developer: wjl (19136220923@163.com) · Backend: https://gitee.com/WJLGraph/fire_agent_back · Frontend: https://gitee.com/WJLGraph/Fire_agent_front*
+## Vision & Speech
+
+Fire recognition uses the qwen-vl series (provider switchable aliyun/amd); recognition history stores results and original images. ASR/TTS run on `qwen3-asr-flash` / `qwen3-tts-flash`.
+
+## Data Model
+
+13 tables (SQLAlchemy ORM): users, query_history, fire_points, predicted_risk, region_boundary, emergency_resource, analysis_reports, agent_tasks, agent_task_steps, kb_documents, kb_chunks, vision_history, rag_history. User-owned tables carry `user_id` and are filtered per request; deleting a user (admin) cascades to all owned rows plus task steps and KB chunks.
+
+## Security Design
+
+| Mechanism | Implementation |
+| --- | --- |
+| Password & tokens | bcrypt hashing; JWT HS256 with `sub` + `tv` (token_version snapshot); revocation on logout/password change |
+| Sliding session | `SlidingSessionMiddleware` (pure ASGI, zero buffering): re-signs `sub`/`tv` only, 15h idle expiry, delivered via `X-Token-Refresh` (CORS-exposed) |
+| Login throttling | in-process memory: 5 failures/(IP+username)/5min → 15min lock; ≤20 accounts per IP per window |
+| Admin guard | file-level fail-closed on `admin.py` — non-admin role gets 403 for the whole file |
+| Uploads | whitelist: extension + magic bytes + size |
+| Log hygiene | outbound logs via `redact`; config echo via `mask_secret` |
+| Boot self-check | production refuses to start on missing/weak/placeholder `JWT_SECRET`; production hides `/docs`, `/redoc`, `/openapi.json` |
+
+## Observability
+
+Optional self-hosted Langfuse (`LANGFUSE_ENABLED`, compose profile `observability`, UI at :3000). Disabled or keyless → structured plain logging. Every agent step is persisted to `agent_task_steps` for full replay in the task detail view.
+
+## Testing & Scripts
+
+```bash
+pytest            # 8 tests: auth flow, query parse fallback, review tri-state,
+                  # report replay, dashboard summary fields, SSE watchdog, uploads, throttling
+python scripts/run_all_imports.py   # plus 7 more ops scripts (data import, maintenance)
+```
+
+## Deployment
+
+- `docker-compose.yml`: three services — backend (:8000), postgres (+PostGIS+pgvector), frontend (:8080); **all host ports bound to 127.0.0.1**; `--profile observability` adds Langfuse (:3000).
+- `nginx.conf`: `/api` reverse proxy with `proxy_buffering off` and 1800s read timeout (SSE survival); `/tianditu` tile proxy stripping `Referer` (Tianditu 403s otherwise); gzip; SPA fallback.
+- Lifespan startup is idempotent: create tables → self-heal missing columns → seed admin → recover interrupted tasks.
+
+## Related Documents
+
+| Document | Content |
+| --- | --- |
+| [后端.en.md](后端.en.md) | per-module design doc (EN) |
+| [后端.md](后端.md) | per-module design doc (CN, most detailed) |
+| [整体实现.md](整体实现.md) | full-stack walkthrough (CN) |
+| [AGENT_UPGRADE_PLAN.md](AGENT_UPGRADE_PLAN.md) | evolution plan |
+| [Frontend README](../fire_agent_front/README.en.md) | frontend overview (EN) |

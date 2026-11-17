@@ -29,6 +29,8 @@ import HeroGL from '@/components/welcome/HeroGL.vue'
 import TerrainGL from '@/components/welcome/TerrainGL.vue'
 import FlowField from '@/components/welcome/FlowField.vue'
 import DigitRoll from '@/components/welcome/DigitRoll.vue'
+import ProductPreview from '@/components/welcome/ProductPreview.vue'
+import { VIEW_BOX, DISTRICTS, PREDICT_2025_DRY } from '@/components/welcome/yunnanGeo.js'
 import QtCursor from '@/components/welcome/QtCursor.vue'
 import { usePubMotion } from '@/composables/usePubMotion'
 import { useAuthStore } from '@/stores/auth'
@@ -92,8 +94,8 @@ const riskLevels = [
 const flowSteps = [
   { label: '拆解任务', agent: 'Orchestrator' },
   { label: '查询数据', agent: 'DataAgent' },
-  { label: '分析 GIS', agent: 'GisAgent' },
   { label: '检索知识', agent: 'RagAgent' },
+  { label: '分析 GIS', agent: 'GisAgent' },
   { label: '生成报告', agent: 'ReportAgent' },
   { label: '质量评审', agent: 'Reviewer' },
   { label: '人工审核通过', agent: 'HITL', hitl: true },
@@ -110,33 +112,19 @@ const painPoints = [
 const capabilities = [
   { icon: 'layers', title: '多源数据融合', desc: '卫星火点、气象要素与地形数据统一时空基线，历史序列与预测火险同屏可比。' },
   { icon: 'map', title: 'GIS 作战大屏', desc: '二三维一体化地图，火点聚合、风险分级与趋势联动，态势一屏总览。' },
-  { icon: 'nodes', title: '多智能体协同', desc: '编排 Agent 拆解任务，数据 / GIS / 检索 / 报告 Agent 并行协作，过程全程可视。' },
+  { icon: 'nodes', title: '多智能体协同', desc: '编排 Agent 拆解任务，数据与检索并行取数、汇聚后做空间分析，报告 Agent 成文，过程全程可视。' },
   { icon: 'file', title: '报告评审闭环', desc: '报告自动生成、质量评审、人工审批定稿归档，每一份报告可追溯。' },
 ]
 
-/* 05 六大功能入口（来自 router/navItems.js 的六个真实模块，统一导向登录页） */
-const moduleEntries = [
-  { path: '/login', icon: 'map', label: '作战大屏', desc: '火点态势一屏总览，二三维地图联动研判。' },
-  { path: '/login', icon: 'crosshair', label: '智能查询', desc: '自然语言问数，解析、查询、成图一步完成。' },
-  { path: '/login', icon: 'layers', label: '知识库', desc: '防火文档 RAG 问答，答案附引用溯源。' },
-  { path: '/login', icon: 'nodes', label: 'Agent 中心', desc: '多智能体任务编排、流式过程与审批闸口。' },
-  { path: '/login', icon: 'file', label: '报告中心', desc: '值班简报与专题报告的生成、评审与归档。' },
-  { path: '/login', icon: 'sliders', label: '系统管理', desc: '用户、数据源、模型与日志的集中管控。' },
-]
+/* 01 产品橱窗（真实模块界面示意）由 ProductPreview 组件承载 */
 
-/* 态势面板等高线小视觉：确定性生成（刷新一致，无动画） */
-const mapRing = (i) => {
-  const n = 40
-  let d = ''
-  for (let k = 0; k < n; k++) {
-    const a = (k / n) * Math.PI * 2
-    const wob = 1 + 0.13 * Math.sin(a * 3 + i * 0.4) + 0.07 * Math.sin(a * 5 - i)
-    const x = 186 + Math.cos(a) * i * 22 * wob
-    const y = 76 + Math.sin(a) * i * 13 * wob
-    d += `${k ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`
-  }
-  return d + 'Z'
-}
+/* 态势面板小地图：真实 16 州市轮廓 + 2025 干季预测峰值分级亮点（数据见 yunnanGeo.js） */
+const PRED_BY_NAME = Object.fromEntries(PREDICT_2025_DRY.map((p) => [p.name, p]))
+const FIRES_MAX = Math.max(...DISTRICTS.map((d) => d.fires))
+const geoHot = DISTRICTS
+  .map((d) => ({ name: d.name, cx: d.cx, cy: d.cy, fires: d.fires, lv: PRED_BY_NAME[d.name]?.level || 1 }))
+  .sort((a, b) => b.lv - a.lv || b.fires - a.fires)
+  .slice(0, 6)
 
 /* ==================== 右侧章节导轨（滚动定位 + 一键跳章） ====================
    长滚动页缺少「我在哪一章」的坐标感：右侧 6 个 mono 序号即当前章节读数，
@@ -145,11 +133,11 @@ const mapRing = (i) => {
    动效 off 时依旧可用；导轨本身 fade-in 属于淡入，不做位移。 */
 const railSections = [
   { id: 'terrain', no: '00', label: '全域地形' },
-  { id: 'problem', no: '01', label: '现状痛点' },
-  { id: 'capabilities', no: '02', label: '核心能力' },
-  { id: 'pipeline', no: '03', label: '协同工作流' },
-  { id: 'data', no: '04', label: '平台数据' },
-  { id: 'modules', no: '05', label: '功能入口' },
+  { id: 'modules', no: '01', label: '产品橱窗' },
+  { id: 'problem', no: '02', label: '为什么' },
+  { id: 'capabilities', no: '03', label: '核心能力' },
+  { id: 'pipeline', no: '04', label: '协同工作流' },
+  { id: 'data', no: '05', label: '平台数据' },
 ]
 const activeSection = ref('')
 const railVisible = ref(false)
@@ -372,7 +360,7 @@ onBeforeUnmount(() => {
                   {{ enterLabel }}
                   <AppIcon name="chevron-right" :size="15" />
                 </router-link>
-                <router-link class="btn btn--ghost qt-focus" to="/welcome/features" data-no-vt>了解核心能力</router-link>
+                <button type="button" class="btn btn--ghost qt-focus" @click="scrollToId('modules')">先看产品</button>
               </div>
               <div class="hero__ctx rv" data-rv-delay="0.24">
                 <span class="qt-status"><i></i>SUMMARY · 摘要口径</span>
@@ -395,16 +383,24 @@ onBeforeUnmount(() => {
                 <div class="sit__num"><b class="qt-num">5,411</b><span>历史火点</span></div>
                 <div class="sit__num"><b class="qt-num">6</b><span>协作智能体</span></div>
               </div>
-              <!-- 等高线小视觉（SVG，确定性生成，无动画） -->
-              <svg class="sit__map" viewBox="0 0 360 150" aria-hidden="true">
-                <g fill="none" stroke-width="0.8">
-                  <path v-for="i in 7" :key="i" :d="mapRing(i)" stroke="var(--fs-hairline-strong)" :opacity="0.6 - i * 0.06" />
+              <!-- 小地图：16 州市真实行政边界抽稀轮廓 + 干季峰值分级亮点 -->
+              <svg class="sit__map" :viewBox="VIEW_BOX" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+                <g fill="none" stroke="var(--fs-hairline-strong)" stroke-width="0.9" opacity="0.5">
+                  <path v-for="d in DISTRICTS" :key="d.name" :d="d.d" />
                 </g>
-                <circle cx="186" cy="70" r="3.5" fill="var(--fs-risk-4)" />
-                <circle cx="246" cy="92" r="2.5" fill="var(--fs-risk-3)" />
-                <circle cx="126" cy="98" r="2.5" fill="var(--fs-risk-2)" />
+                <g>
+                  <circle
+                    v-for="d in geoHot"
+                    :key="d.name"
+                    :cx="d.cx"
+                    :cy="d.cy"
+                    :r="2 + (d.fires / FIRES_MAX) * 3.4"
+                    :fill="`var(--fs-risk-${d.lv})`"
+                    :opacity="0.72"
+                  />
+                </g>
               </svg>
-              <p class="sit__note pg-cap">火险五级与作战大屏图例同口径 · 口径数据非实时监测</p>
+              <p class="sit__note pg-cap">16 州市行政边界 · 亮点为 2025 干季预测峰值分级 · 口径数据非实时监测</p>
             </aside>
           </div>
 
@@ -446,15 +442,31 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- ==================== 01 现状痛点 ==================== -->
-        <section class="pg-sec" id="problem">
+        <!-- ==================== 01 产品橱窗（先看见产品，再讲为什么） ==================== -->
+        <section id="modules" class="pg-sec">
           <div class="pg-wrap">
             <div class="pg-head">
               <span class="pg-head__no">01</span>
               <div class="pg-head__main">
+                <p class="pg-head__eyebrow">PRODUCT · 产品</p>
+                <h2 class="pg-head__title pg-h2">登录前，先把产品看一遍</h2>
+                <p class="pg-head__lead pg-body">上面那屏是数据，这一屏是产品本体：六个模块沿用真实应用外壳，左侧切换，右侧直接看它在做什么。底图与读数取自仓库真实数据，不必先登录，也不必猜。</p>
+              </div>
+              <span class="pg-head__meta">6 MODULES · LIVE PREVIEW</span>
+            </div>
+            <ProductPreview />
+          </div>
+        </section>
+
+        <!-- ==================== 02 现状痛点 ==================== -->
+        <section class="pg-sec" id="problem">
+          <div class="pg-wrap">
+            <div class="pg-head">
+              <span class="pg-head__no">02</span>
+              <div class="pg-head__main">
                 <p class="pg-head__eyebrow">PROBLEM · 现状</p>
-                <h2 class="pg-head__title pg-h2">火险值班的三处断点</h2>
-                <p class="pg-head__lead pg-body">数据分散、研判靠经验、报告手工衔接——焰哨把这三段接成一条自动化链路。</p>
+                <h2 class="pg-head__title pg-h2">为什么做成这样</h2>
+                <p class="pg-head__lead pg-body">刚才每一屏的取舍都对应一处真实断点：数据分散、研判靠经验、报告手工衔接——焰哨把这三段接成一条自动化链路。</p>
               </div>
               <span class="pg-head__meta">YUNNAN · FOREST FIRE DUTY</span>
             </div>
@@ -471,11 +483,11 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- ==================== 02 核心能力 ==================== -->
+        <!-- ==================== 03 核心能力 ==================== -->
         <section class="pg-sec" id="capabilities">
           <div class="pg-wrap">
             <div class="pg-head">
-              <span class="pg-head__no">02</span>
+              <span class="pg-head__no">03</span>
               <div class="pg-head__main">
                 <p class="pg-head__eyebrow">CAPABILITIES · 能力</p>
                 <h2 class="pg-head__title pg-h2">核心能力</h2>
@@ -493,11 +505,11 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- ==================== 03 协同工作流 ==================== -->
+        <!-- ==================== 04 协同工作流 ==================== -->
         <section class="pg-sec pg-sec--sunken" id="pipeline">
           <div class="pg-wrap">
             <div class="pg-head">
-              <span class="pg-head__no">03</span>
+              <span class="pg-head__no">04</span>
               <div class="pg-head__main">
                 <p class="pg-head__eyebrow">PIPELINE · 工作流</p>
                 <h2 class="pg-head__title pg-h2">协同工作流</h2>
@@ -517,60 +529,32 @@ onBeforeUnmount(() => {
                 <span class="flow__agent qt-num">{{ s.agent }}</span>
               </li>
             </ol>
-            <p class="flow__note pg-cap">注：查询数据与知识检索并行执行，汇合后进入成文；口径与 Agent 中心流水线一致。</p>
+            <p class="flow__note pg-cap">注：查询数据与知识检索并行取数，汇聚后做空间分析再进入成文；口径与 Agent 中心流水线一致。</p>
           </div>
         </section>
 
-        <!-- ==================== 04 可信度数据（深色仪表带，滚轮计数 + 刻度呼吸） ==================== -->
+        <!-- ==================== 05 可信度数据（深色仪表带，滚轮计数 + 刻度呼吸） ==================== -->
         <section class="pg-sec stats pg-band" id="data" data-stats-band aria-label="平台数据">
-          <div class="pg-wrap stats__grid">
-            <div class="stat rv" data-rv-delay="0">
-              <div class="stat__v"><DigitRoll :value="statNum.cities" :fallback="SAFE_STATS.cities" label="覆盖州市 16" /></div>
-              <div class="stat__k">覆盖州市</div>
-              <div class="stat__d pg-cap">云南省 16 个州市全域网格</div>
-              <div class="stat__ticks mo-loop" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-            </div>
-            <div class="stat rv" data-rv-delay="0.08">
-              <div class="stat__v"><DigitRoll :value="statNum.fires" :fallback="SAFE_STATS.fires" label="历史火点 5,411" /></div>
-              <div class="stat__k">历史火点</div>
-              <div class="stat__d pg-cap">MODIS 卫星火点 · 2021–2025 归集</div>
-              <div class="stat__ticks mo-loop" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-            </div>
-            <div class="stat rv" data-rv-delay="0.16">
-              <div class="stat__v"><DigitRoll :value="statNum.agents" :fallback="SAFE_STATS.agents" label="协作智能体 6" /></div>
-              <div class="stat__k">协作智能体</div>
-              <div class="stat__d pg-cap">编排 · 数据 · GIS · 检索 · 报告 · 评审</div>
-              <div class="stat__ticks mo-loop" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-            </div>
-          </div>
-          <!-- data-dense 纪律：读数带附 mono 来源脚注，口径可溯源 -->
-          <p class="stats__src pg-cap">SOURCE · 作战大屏 SUMMARY 接口 · 接口异常时降级为本地口径兜底</p>
-        </section>
-
-        <!-- ==================== 05 六大功能入口 ==================== -->
-        <section id="modules" class="pg-sec">
           <div class="pg-wrap">
-            <div class="pg-head">
-              <span class="pg-head__no">05</span>
-              <div class="pg-head__main">
-                <p class="pg-head__eyebrow">MODULES · 入口</p>
-                <h2 class="pg-head__title pg-h2">六大功能入口</h2>
-                <p class="pg-head__lead pg-body">六个模块覆盖监测、研判、生产与管控全链路；登录后按角色进入对应模块。</p>
+            <div class="stats__grid">
+              <div class="stat rv" data-rv-delay="0">
+                <div class="stat__v"><DigitRoll :value="statNum.cities" :fallback="SAFE_STATS.cities" label="覆盖州市 16" /></div>
+                <div class="stat__k">覆盖州市</div>
+                <div class="stat__d pg-cap">云南省 16 个州市全域网格</div>
+                <div class="stat__ticks mo-loop" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
               </div>
-              <span class="pg-head__meta">ROLE-BASED ACCESS</span>
-            </div>
-            <div class="mods" data-stagger>
-              <router-link v-for="m in moduleEntries" :key="m.label" :to="m.path" class="pg-card pg-card--lift qt-spot mod rv-item">
-                <span class="mod__hd">
-                  <span class="mod__icon"><AppIcon :name="m.icon" :size="20" /></span>
-                  <span class="mod__label">{{ m.label }}</span>
-                </span>
-                <span class="mod__desc pg-body">{{ m.desc }}</span>
-                <span class="mod__foot">
-                  <em>登录进入</em>
-                  <AppIcon name="chevron-right" :size="14" class="mod__arr" />
-                </span>
-              </router-link>
+              <div class="stat rv" data-rv-delay="0.08">
+                <div class="stat__v"><DigitRoll :value="statNum.fires" :fallback="SAFE_STATS.fires" label="历史火点 5,411" /></div>
+                <div class="stat__k">历史火点</div>
+                <div class="stat__d pg-cap">MODIS 卫星火点 · 2021–2025 归集</div>
+                <div class="stat__ticks mo-loop" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+              <div class="stat rv" data-rv-delay="0.16">
+                <div class="stat__v"><DigitRoll :value="statNum.agents" :fallback="SAFE_STATS.agents" label="协作智能体 6" /></div>
+                <div class="stat__k">协作智能体</div>
+                <div class="stat__d pg-cap">编排 · 数据 · GIS · 检索 · 报告 · 评审</div>
+                <div class="stat__ticks mo-loop" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
             </div>
           </div>
         </section>
@@ -652,6 +636,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   height: 42px;
   padding: 0 22px;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -807,7 +792,7 @@ onBeforeUnmount(() => {
 .sit__num + .sit__num { border-left: 1px solid var(--fs-hairline); padding-left: 16px; }
 .sit__num b { font-size: 22px; font-weight: 600; color: var(--fs-ink-900); }
 .sit__num span { font-size: 11px; letter-spacing: 0.05em; color: var(--fs-ink-500); }
-.sit__map { width: 100%; height: 110px; display: block; }
+.sit__map { display: block; width: auto; height: clamp(140px, 16vw, 210px); aspect-ratio: 200 / 186; margin-inline: auto; }
 .sit__note { margin: 0; }
 
 .hero__scrollhint {
@@ -852,7 +837,7 @@ onBeforeUnmount(() => {
 }
 
 /* 等高线小视觉由 JS 确定性生成 */
-/* ==================== 01 痛点 ==================== */
+/* ==================== 02 痛点 ==================== */
 /* 非对称编辑栅格：5/4/3 栏宽 + 纵向错落，卡片 hover 位移 + 序号点亮 */
 .pains {
   display: grid;
@@ -869,7 +854,7 @@ onBeforeUnmount(() => {
 .pain:hover .pain__no { transform: translateX(3px); }
 .pain__meta { opacity: 0.8; }
 
-/* ==================== 02 能力（非对称 7/5 两列） ==================== */
+/* ==================== 03 能力（非对称 7/5 两列） ==================== */
 .caps {
   display: grid;
   grid-template-columns: 7fr 5fr;
@@ -898,7 +883,7 @@ onBeforeUnmount(() => {
   border-color: rgba(var(--fs-accent-rgb), 0.32);
 }
 
-/* ==================== 03 工作流 ==================== */
+/* ==================== 04 工作流 ==================== */
 .pg-sec--sunken { background: var(--fs-bg-sunken); }
 .flow {
   list-style: none;
@@ -959,7 +944,9 @@ onBeforeUnmount(() => {
 }
 .flow__note { margin: 18px 0 0; }
 
-/* ==================== 04 数据带（干净读数，滚轮计数） ==================== */
+/* ==================== 05 数据带（干净读数，滚轮计数） ==================== */
+/* 深色读数带：比常规章节紧凑一档，避免上下留白把三列数字撑成空场 */
+#data.pg-sec { padding: clamp(52px, 4.4vw, 76px) 0; }
 .stats__grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -981,11 +968,9 @@ onBeforeUnmount(() => {
 .pg-band .stat__v, .pg-band .stat__k { color: rgb(var(--fs-bg-canvas-rgb)); }
 .pg-band .stat__d { color: rgba(var(--fs-bg-canvas-rgb), 0.6); }
 .pg-band .stat + .stat { border-left-color: rgba(var(--fs-bg-canvas-rgb), 0.16); }
-.pg-band .stats__src { border-top-color: rgba(var(--fs-bg-canvas-rgb), 0.16); color: rgba(var(--fs-bg-canvas-rgb), 0.5); }
 html.dark .pg-band .stat__v, html.dark .pg-band .stat__k { color: rgb(var(--fs-ink-900-rgb)); }
 html.dark .pg-band .stat__d { color: var(--fs-ink-500); }
 html.dark .pg-band .stat + .stat { border-left-color: var(--fs-hairline); }
-html.dark .pg-band .stats__src { border-top-color: var(--fs-hairline); color: var(--fs-ink-500); }
 /* 数字下方 5 条刻度呼吸（错峰点亮语义；off 静止满格） */
 .stat__ticks {
   display: flex;
@@ -1009,99 +994,6 @@ html.dark .stat__ticks i { background: var(--fs-ink-400); }
 @keyframes tick-breathe {
   0%, 100% { opacity: 0.4; transform: scaleY(0.55); }
   50% { opacity: 1; transform: scaleY(1); }
-}
-/* 读数带来源脚注（data-dense 纪律：口径可溯源） */
-.stats__src {
-  width: min(1240px, 100% - 96px);
-  margin: 32px auto 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--fs-hairline);
-  font-family: var(--fs-font-mono);
-  letter-spacing: 0.08em;
-  text-align: right;
-}
-@media (max-width: 768px) {
-  .stats__src { width: calc(100% - 48px); text-align: left; }
-}
-
-/* ==================== 05 模块入口 ==================== */
-.mods {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 16px;
-}
-.mod {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  text-decoration: none;
-}
-.mod::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: linear-gradient(90deg, var(--fs-accent), var(--fs-risk-mid), transparent);
-  transform: scaleX(0);
-  transform-origin: left center;
-  transition: transform 0.3s var(--fs-ease);
-}
-.mod:hover::before, .mod:focus-visible::before { transform: scaleX(1); }
-.mod__hd { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.mod__icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px; height: 40px;
-  flex: none;
-  color: var(--fs-ink-700);
-  border: 1px solid var(--fs-hairline);
-  border-radius: var(--fs-r-md);
-  background: var(--fs-bg-sunken);
-  transition:
-    color var(--fs-dur-micro) var(--fs-ease),
-    background-color var(--fs-dur-micro) var(--fs-ease),
-    border-color var(--fs-dur-micro) var(--fs-ease);
-}
-.mod__label { font-size: 15px; font-weight: 600; color: var(--fs-ink-900); min-width: 0; }
-.mod__desc {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  min-height: calc(1.9em * 2);
-}
-.mod__foot {
-  margin-top: auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-top: 12px;
-  border-top: 1px solid var(--fs-hairline);
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  color: var(--fs-ink-400);
-  transition: color var(--fs-dur-micro) var(--fs-ease), border-color var(--fs-dur-micro) var(--fs-ease);
-}
-.mod__foot em { font-style: normal; }
-.mod__arr { transition: transform var(--fs-dur-micro) var(--fs-ease), color var(--fs-dur-micro) var(--fs-ease); }
-.mod:hover .mod__foot, .mod:focus-visible .mod__foot { color: var(--fs-ink-900); border-top-color: var(--fs-hairline-strong); }
-.mod:hover .mod__arr, .mod:focus-visible .mod__arr { transform: translateX(3px); color: var(--fs-accent); }
-/* hover/focus 图标牌反相 + 图标 90° 旋转一次（键盘同效） */
-.mod:hover .mod__icon, .mod:focus-visible .mod__icon {
-  color: var(--fs-accent);
-  background: var(--fs-accent-soft);
-  border-color: rgba(var(--fs-accent-rgb), 0.32);
-}
-.mod__icon svg { transition: transform 0.4s var(--fs-ease); }
-.mod:hover .mod__icon svg, .mod:focus-visible .mod__icon svg { transform: rotate(90deg); }
-@media (min-width: 761px) {
-  .mods { grid-template-columns: repeat(2, 1fr); }
-}
-@media (min-width: 1281px) {
-  .mods { grid-template-columns: repeat(3, 1fr); }
 }
 
 /* ==================== 结尾 CTA ==================== */

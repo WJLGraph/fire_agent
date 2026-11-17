@@ -52,6 +52,15 @@ export function resetThinkState() {
   thinkPanelTouched = false
 }
 
+/** 登出重置：清空流式缓冲与思考状态，防止同浏览器换账号后残留上一账号的报告内容 */
+export function resetAgentStreamState() {
+  streamTaskId.value = ''
+  streamReport.value = ''
+  streamRun.value = 0
+  streamActive.value = false
+  resetThinkState()
+}
+
 /**
  * 把流式缓冲绑定到某个任务；任务真的变化时才清空正文/轮次缓冲。
  * @returns {boolean} true=换了任务（已清空），false=同一任务（缓冲原样保留，续显）

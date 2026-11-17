@@ -268,37 +268,50 @@ def llm_available() -> bool:
     return bool(settings.LLM_API_KEY)
 
 
+# ===================== OpenAI 兼容端点参数表 =====================
+
+def openai_compat_endpoint(provider: str, model: str | None = None,
+                           *, allow_missing_key: bool = False) -> dict | None:
+    """该 Provider 的原生 OpenAI 兼容端点参数：{"api_key", "base_url", "model"}。
+
+    两处复用：/models 目录拉取，以及 llm_invoker 的原生流式通道
+    （langchain-openai 0.3.0 解析不了非标 delta.reasoning，思考增量必须绕开 LangChain）。
+    provider 未知或必填配置缺失时返回 None；allow_missing_key 供 /models
+    这类"无需 Key 也能列目录"的只读场景使用。
+    """
+    if provider == "amd":
+        key, base = settings.AMD_API_KEY, settings.AMD_API_BASE or "https://developer.amd.com.cn/radeon/v1"
+        default_model = settings.AMD_MODEL or "DeepSeek-V4-Flash"
+    elif provider == "ollama":
+        if not settings.OLLAMA_API_BASE:
+            return None
+        key, base = "ollama", settings.OLLAMA_API_BASE  # Ollama 不校验 Key，但 SDK 要求非空
+        default_model = settings.OLLAMA_MODEL or ""
+    elif provider == "longcat":
+        key, base = settings.LONGCAT_API_KEY, settings.LONGCAT_API_BASE or "https://api.longcat.chat/openai"
+        default_model = settings.LONGCAT_MODEL or ""
+    elif provider == "coarena":
+        key, base = settings.COARENA_API_KEY, settings.COARENA_API_BASE or "https://coarena.ai/api/v1"
+        default_model = settings.COARENA_MODEL or ""
+    else:  # aliyun / 通用 OpenAI 兼容
+        key, base = settings.LLM_API_KEY, settings.LLM_API_BASE or "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        default_model = settings.LLM_MODEL or ""
+    if not key and provider != "ollama" and not allow_missing_key:
+        return None
+    return {"api_key": key, "base_url": base, "model": model or default_model}
+
+
 def list_provider_models(provider: str | None = None) -> list[str]:
     """
     获取指定提供商可用模型列表（调用 OpenAI 兼容 /models 端点）
 
     返回模型 id 列表；Key 未配置或请求失败时返回空列表。
     """
-    provider = provider or settings.ACTIVE_LLM_PROVIDER
-    if provider == "amd":
-        base = settings.AMD_API_BASE or "https://developer.amd.com.cn/radeon/v1"
-        key = settings.AMD_API_KEY
-        if not key:
-            return []
-    elif provider == "ollama":
-        base = settings.OLLAMA_API_BASE
-        key = "ollama"  # Ollama 不校验 Key
-        if not base:
-            return []
-    elif provider == "longcat":
-        base = settings.LONGCAT_API_BASE or "https://api.longcat.chat/openai"
-        key = settings.LONGCAT_API_KEY
-        if not key:
-            return []
-    elif provider == "coarena":
-        # coarena /models 无需 Key 即可拉取实时目录（免费模型随官方调整）
-        base = settings.COARENA_API_BASE or "https://coarena.ai/api/v1"
-        key = settings.COARENA_API_KEY
-    else:  # aliyun
-        base = settings.LLM_API_BASE or "https://dashscope.aliyuncs.com/compatible-mode/v1"
-        key = settings.LLM_API_KEY
-        if not key:
-            return []
+    # coarena /models 无需 Key 也能拉目录，故 allow_missing_key
+    ep = openai_compat_endpoint(provider or settings.ACTIVE_LLM_PROVIDER, allow_missing_key=True)
+    if ep is None:
+        return []
+    base, key = ep["base_url"], ep["api_key"]
     try:
         resp = httpx.get(
             f"{base.rstrip('/')}/models",

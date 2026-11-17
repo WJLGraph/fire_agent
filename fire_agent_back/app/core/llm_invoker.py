@@ -122,12 +122,17 @@ def _breaker(provider: str) -> _Breaker:
 
 @dataclass
 class LLMResult:
-    """LLM 调用结果（text 为响应文本；tokens/provider/model 供审计）"""
+    """LLM 调用结果（text 为响应文本；tokens/provider/model 供审计）
+
+    reasoning：原生 reasoning 字段里的思考过程。只有原生 SDK 通道能拿到
+    （langchain-openai 0.3.0 会把非标 reasoning 字段丢弃），供非流式兜底展示思考。
+    """
     text: str
     provider: str = ""
     tokens: dict = field(default_factory=dict)
     degraded: bool = False  # 是否发生了跨 Provider 降级
     model: str = ""         # 实际使用的模型名（详细展示用，如 qwen-max）
+    reasoning: str = ""     # 思考过程（reasoning 字段；无则空串）
 
 
 def _extract_tokens(resp) -> dict:
@@ -166,6 +171,16 @@ def _extract_reasoning(chunk) -> str:
     """
     kw = getattr(chunk, "additional_kwargs", None) or {}
     r = kw.get("reasoning") or kw.get("reasoning_content") or ""
+    return str(r) if r else ""
+
+
+def _extract_reasoning_msg(resp) -> str:
+    """非流式响应里的思考字段（LangChain 通道能拿到多少取决于端点；拿不到返回空串）"""
+    kw = getattr(resp, "additional_kwargs", None) or {}
+    r = kw.get("reasoning") or kw.get("reasoning_content") or ""
+    if not r:
+        meta = getattr(resp, "response_metadata", None) or {}
+        r = meta.get("reasoning_content") or ""
     return str(r) if r else ""
 
 
@@ -245,19 +260,30 @@ def invoke_llm(
         llm = _build_llm(provider, **kwargs)
         if llm is None:  # 该 Provider 未配置，跳过
             continue
+        # 与流式同一规则：拿得到端点参数就走原生 SDK 通道 —— LangChain 构造 AIMessage 时
+        # 会丢弃非标 reasoning 字段，非流式（流式失败回退 / 关闭流式）也要能拿到思考过程
+        from app.core.llm import openai_compat_endpoint
+        ep = openai_compat_endpoint(provider, kwargs.get("model"))
         last_exc: Exception | None = None
         for attempt, delay in enumerate((None,) + _RETRY_DELAYS):
             if delay:
                 time.sleep(delay)
             try:
-                resp = _call_with_deadline(lambda: llm.invoke(prompt))
+                if ep is not None:
+                    text, reasoning, usage = _call_with_deadline(
+                        lambda: _invoke_openai_raw(provider, prompt, kwargs, ep))
+                else:
+                    resp = _call_with_deadline(lambda: llm.invoke(prompt))
+                    text, reasoning, usage = (
+                        _extract_text(resp), _extract_reasoning_msg(resp), _extract_tokens(resp))
                 breaker.record_success()
                 return LLMResult(
-                    text=_extract_text(resp),
+                    text=text,
                     provider=provider,
-                    tokens=_extract_tokens(resp),
+                    tokens=usage,
                     degraded=(provider != active),
                     model=_resolve_model(provider, kwargs),
+                    reasoning=reasoning,
                 )
             except Exception as e:
                 last_exc = e
@@ -344,50 +370,82 @@ def invoke_structured(
     return None, None
 
 
-def _stream_amd_raw(prompt: str, kwargs: dict):
-    """AMD 端点专用流式（原生 OpenAI SDK，绕过 LangChain 解析）。
+def _raw_client(ep: dict):
+    """原生 OpenAI SDK 客户端（与 llm.py 的 ChatOpenAI 构造同参：timeout 45、重试 1 次）"""
+    from openai import OpenAI
+    return OpenAI(api_key=ep["api_key"], base_url=ep["base_url"], timeout=45, max_retries=1)
 
-    实测 langchain-openai 0.3.0 构造 AIMessageChunk 时会丢弃非标的 delta.reasoning
-    字段（additional_kwargs 为空），思考增量在 LangChain 层即丢失。本生成器直接读
-    原生 SDK 的 delta.reasoning / delta.content，产出与 stream_llm 相同契约的事件：
+
+def _request_body(provider: str, prompt: str, kwargs: dict, ep: dict, *, stream: bool) -> dict:
+    """与 _get_*_llm 构造 ChatOpenAI 等价的请求体（默认值保持一致，避免通道切换改变采样）"""
+    body = {
+        "model": ep["model"],
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": kwargs.get("temperature", 0.1),
+        "max_tokens": kwargs.get("max_tokens", 2048),
+        "stream": stream,
+    }
+    extra: dict = {}
+    if provider == "amd":
+        if kwargs.get("enable_thinking") is False:
+            extra["chat_template_kwargs"] = {"enable_thinking": False}  # 实测唯一生效的关思形式
+        if kwargs.get("reasoning_effort"):
+            extra["reasoning_effort"] = str(kwargs["reasoning_effort"])  # 限思（low → 报告级 ~40s）
+    elif provider == "aliyun" and kwargs.get("enable_thinking") is not None:
+        extra["enable_thinking"] = bool(kwargs["enable_thinking"])  # 与 _get_aliyun_llm 保持一致
+    # coarena / longcat / ollama：原 ChatOpenAI 构造就不透传私有参数，未知字段会被端点拒
+    if extra:
+        body["extra_body"] = extra
+    return body
+
+
+def _invoke_openai_raw(provider: str, prompt: str, kwargs: dict, ep: dict) -> tuple[str, str, dict]:
+    """非流式原生通道 → (正文, reasoning 思考, token 用量)。
+
+    与流式同理：LangChain 构造消息时丢弃非标 reasoning 字段，流式失败回退非流式、
+    或关闭全链路流式时，思考过程也必须能从原生响应里取到，否则前端永远没有 think。
+    """
+    resp = _raw_client(ep).chat.completions.create(
+        **_request_body(provider, prompt, kwargs, ep, stream=False))
+    choices = getattr(resp, "choices", None)
+    if not choices:
+        return "", "", {}
+    msg = choices[0].message
+    ex = getattr(msg, "model_extra", None) or {}
+    r = ex.get("reasoning") or ex.get("reasoning_content") or ex.get("thinking") or ""
+    usage: dict = {}
+    u = getattr(resp, "usage", None)
+    if u is not None:
+        for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            v = getattr(u, k, None)
+            if isinstance(v, int):
+                usage[k] = v
+    return (msg.content or ""), (str(r) if r else ""), usage
+
+
+def _stream_openai_raw(provider: str, prompt: str, kwargs: dict, ep: dict):
+    """OpenAI 兼容端点通用流式通道（原生 SDK，绕过 LangChain 解析）。
+
+    实测 langchain-openai 0.3.0 构造 AIMessageChunk 时会丢弃非标的 delta.reasoning /
+    delta.reasoning_content 字段（additional_kwargs 为空），思考增量在 LangChain 层即丢失
+    —— 表现为"换了非 AMD 的 Provider 后思考过程整段消失"。全部走 OpenAI 兼容协议的
+    Provider 都用本通道，直接读原生 delta 字段，产出与 LangChain 路径相同契约的事件：
       {"type": "think", "text": str} / {"type": "delta", "text": str}
     """
-    from openai import OpenAI
-    model = kwargs.get("model") or settings.AMD_MODEL or "DeepSeek-V4-Flash"
-    if "qwen3.8-flash" in model.lower():
+    model = ep["model"]
+    if provider == "amd" and "qwen3.8-flash" in model.lower():
         from app.core.llm import is_qwen3_8_available
         if not is_qwen3_8_available():
             return  # 不在可用窗口：不产出任何事件，外层按该 Provider 无产出换下一通道
-    client = OpenAI(
-        api_key=settings.AMD_API_KEY,
-        base_url=settings.AMD_API_BASE or "https://developer.amd.com.cn/radeon/v1",
-        timeout=45,
-        max_retries=1,
-    )
-    body = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "stream": True,
-    }
-    if kwargs.get("temperature") is not None:
-        body["temperature"] = kwargs["temperature"]
-    if kwargs.get("max_tokens") is not None:
-        body["max_tokens"] = kwargs["max_tokens"]
-    extra: dict = {}
-    if kwargs.get("enable_thinking") is False:
-        extra["chat_template_kwargs"] = {"enable_thinking": False}  # 实测唯一生效的关思形式
-    if kwargs.get("reasoning_effort"):
-        extra["reasoning_effort"] = str(kwargs["reasoning_effort"])  # 限思（low → 报告级 ~40s）
-    if extra:
-        body["extra_body"] = extra
-    stream = client.chat.completions.create(**body)
+    stream = _raw_client(ep).chat.completions.create(
+        **_request_body(provider, prompt, kwargs, ep, stream=True))
     for ev in stream:
         choices = getattr(ev, "choices", None)
         if not choices:
             continue
         d = choices[0].delta
         ex = getattr(d, "model_extra", None) or {}
-        r = ex.get("reasoning") or ex.get("reasoning_content") or ""
+        r = ex.get("reasoning") or ex.get("reasoning_content") or ex.get("thinking") or ""
         if r:
             yield {"type": "think", "text": str(r)}
         if d.content:
@@ -449,6 +507,9 @@ def stream_llm(
     if reasoning_effort is not None:
         kwargs["reasoning_effort"] = reasoning_effort
 
+    # 全部通道被熔断时循环体一次都不进，末行取不到 last_exc（实测会抛
+    # UnboundLocalError 而不是干净的 error 事件）→ 初始化必须在循环外
+    last_exc: Exception | None = None
     for provider in _provider_chain():
         breaker = _breaker(provider)
         if not breaker.allow():
@@ -457,7 +518,6 @@ def stream_llm(
         if llm is None:
             continue
         produced = False
-        last_exc: Exception | None = None
         for delay in (None,) + _RETRY_DELAYS:
             if delay:
                 time.sleep(delay)
@@ -467,11 +527,14 @@ def stream_llm(
                         "degraded": provider != active, "tokens": {},
                         "model": _resolve_model(provider, kwargs)}
                 timed_out = False
-                # AMD 走原生 SDK 通道（LangChain 0.3.0 丢弃 delta.reasoning，思考增量会丢）；
-                # 原生通道直接产出 {"type": "think"/"delta"} 事件字典，其余 Provider 走 LangChain chunk
+                # 非 AMD 之外的端点参数也在 llm.py 的端点表里：能拿到就用原生 SDK 通道，
+                # 全部 OpenAI 兼容 Provider 的思考增量都不会被 LangChain 0.3.0 吞掉；
+                # 拿不到（配置形态特殊）才退回 LangChain chunk 通道。
                 # _closing 包装：消费方提前退出（循环中断/超时/取消）时主动关闭底层流
-                if provider == "amd":
-                    chunk_iter = _closing(_stream_amd_raw(prompt, kwargs))
+                from app.core.llm import openai_compat_endpoint
+                ep = openai_compat_endpoint(provider, kwargs.get("model"))
+                if ep is not None:
+                    chunk_iter = _closing(_stream_openai_raw(provider, prompt, kwargs, ep))
                 else:
                     chunk_iter = _closing(llm.stream(prompt))
                 for chunk in chunk_iter:

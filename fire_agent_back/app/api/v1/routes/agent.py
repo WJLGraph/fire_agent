@@ -561,8 +561,9 @@ def _step_done(merged: dict, name: str) -> bool:
 def _predict_next_nodes(merged: dict, node_name: str) -> list[str]:
     """P2#17：节点完成后按图拓扑静态预判下一批节点（预写 running 行，前端转圈三态）
 
-    与 build_workflow_graph 的拓扑保持一致；fan-out 的两条分支谁先完成都预判
-    join 之后的 generate_report；join 节点本身无步骤行，但同样触发预判
+    与 build_workflow_graph 的拓扑保持一致；fan-out 的两条数据分支（query_data /
+    retrieve_knowledge）等深直达 join，join 之后先 analyze_gis 再 generate_report；
+    join 节点本身无步骤行，但同样触发预判
     （否则 generate_report 运行期间没有任何 running 行，前端会按线性步骤
     误显示成"检索知识运行中"的空转状态）。
     """
@@ -575,18 +576,13 @@ def _predict_next_nodes(merged: dict, node_name: str) -> list[str]:
             out.append("retrieve_knowledge")
         return out or ["query_data"]
     if node_name == "query_data":
-        return ["analyze_gis"]
-    if node_name in ("analyze_gis", "retrieve_knowledge", "join"):
-        types = _plan_types(merged)
-        if "generate_report" not in types:
-            return []
-        # fan-out 的另一条分支仍在执行时，generate_report 还不能开始；
-        # 该分支的 running 行继续展示，避免提前预写造成"跳步"观感
-        peer = "retrieve_knowledge" if node_name == "analyze_gis" else (
-            "query_data" if node_name == "retrieve_knowledge" else None)
-        if peer and peer in types and not _step_done(merged, peer):
-            return []
-        return ["generate_report"]
+        # 新拓扑：query_data/retrieve_knowledge 等深直达 join，analyze_gis 后置于 join 之后。
+        # join 触发需两条数据分支都完成，故数据节点完成时先判断对端是否就绪。
+        return _predict_post_join(merged)
+    if node_name in ("retrieve_knowledge", "join"):
+        return _predict_post_join(merged)
+    if node_name == "analyze_gis":
+        return ["generate_report"] if "generate_report" in _plan_types(merged) else []
     if node_name == "generate_report":
         return ["review_report"]
     if node_name == "review_report":
@@ -597,6 +593,20 @@ def _predict_next_nodes(merged: dict, node_name: str) -> list[str]:
     if node_name in ("approval", "approval_gate"):
         return ["generate_report"] if merged.get("decision") == "reject" else []
     return []
+
+
+def _predict_post_join(merged: dict) -> list[str]:
+    """数据 fan-out（query_data / retrieve_knowledge）与 join 完成后的预判。
+
+    新拓扑里 analyze_gis 后置于 join，而 join 触发需两条实际启动的数据分支全部完成。
+    仍有分支在跑时返回空——其 running 行继续展示，避免提前预写 analyze_gis 造成「跳步」。
+    """
+    if "generate_report" not in _plan_types(merged):
+        return []
+    fan = [t for t in ("query_data", "retrieve_knowledge") if t in _plan_types(merged)] or ["query_data"]
+    if any(not _step_done(merged, n) for n in fan):
+        return []
+    return ["analyze_gis"]
 
 
 def _consume_agent_stream(step_iter, db: Session, task: AgentTask, username: str,
@@ -1231,8 +1241,8 @@ async def get_agent_capabilities(
             "checkpointer": checkpointer_backend(),
             "orchestration": {
                 "framework": "LangGraph StateGraph",
-                "topology": ["parse_task", "query_data ∥ retrieve_knowledge", "analyze_gis",
-                             "join", "generate_report", "review_report", "approval_gate"],
+                "topology": ["parse_task", "query_data ∥ retrieve_knowledge",
+                             "join", "analyze_gis", "generate_report", "review_report", "approval_gate"],
                 "plan_driven_routing": True,
                 "parallel_fanout": True,
                 "reflection_retry": {"max_rounds": 2, "trigger": "数据查询为空时 LLM 放宽参数重查"},

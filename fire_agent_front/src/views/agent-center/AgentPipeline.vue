@@ -197,6 +197,8 @@ const genThinking = computed(() => {
         <div class="tl-step__body">
           <div class="tl-step__hd">
             <span class="tl-step__t">{{ step.label }}</span>
+            <!-- 并行取数徽标：query_data / retrieve_knowledge 同 superstep 并行执行（真实图 fan-out） -->
+            <span v-if="step.fanout" class="tl-par mono" title="与另一取数分支并行执行，二者汇聚后再进入 GIS">∥ 并行</span>
             <!-- 深度思考状态徽标：进行中/完成常驻显示（面板折叠也不丢状态） -->
             <span
               v-if="step.key === 'generate_report' && genThinking"
@@ -208,7 +210,7 @@ const genThinking = computed(() => {
               class="tl-step__dur"
             >{{ traceOf(step.key).duration }}s</span>
           </div>
-          <div class="tl-step__d">{{ step.agent }}<template v-if="statusOf(i) === 'running'"><template v-if="step.key === 'generate_report' && reportThinking"> · <span class="tl-step__think">深度思考中</span></template><template v-else-if="step.key === 'approval'"> · 待审核</template><template v-else> · 执行中…</template></template><template v-else-if="statusOf(i) === 'pending'"> · 待触发</template><template v-else-if="statusOf(i) === 'skipped'"> · 已跳过</template><template v-else-if="statusOf(i) === 'failed'"> · 失败</template></div>
+          <div class="tl-step__d">{{ step.agent }}<span v-if="step.afterJoin" class="tl-joinhint"> · 并行分支汇聚后</span><template v-if="statusOf(i) === 'running'"><template v-if="step.key === 'generate_report' && reportThinking"> · <span class="tl-step__think">深度思考中</span></template><template v-else-if="step.key === 'approval'"> · 待审核</template><template v-else> · 执行中…</template></template><template v-else-if="statusOf(i) === 'pending'"> · 待触发</template><template v-else-if="statusOf(i) === 'skipped'"> · 已跳过</template><template v-else-if="statusOf(i) === 'failed'"> · 失败</template></div>
 
           <!-- 审计详情（后端步骤行对齐注入：summary + chips） -->
           <template v-if="traceOf(step.key)">
@@ -419,6 +421,25 @@ const genThinking = computed(() => {
 }
 .tl-step.is-pending .tl-step__t,
 .tl-step.is-skipped .tl-step__t { color: var(--fs-ink-400); font-weight: 400; }
+/* 并行取数徽标：mono 发丝胶囊，running 时随 accent 点亮，静态保持中性 */
+.tl-par {
+  height: 16px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: var(--fs-ink-400);
+  background: var(--fs-bg-canvas);
+  box-shadow: inset 0 0 0 1px var(--fs-hairline-strong);
+  cursor: help;
+  white-space: nowrap;
+}
+.tl-step.is-running .tl-par,
+.tl-step.is-completed .tl-par { color: var(--fs-accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fs-accent) 40%, var(--fs-hairline-strong)); }
+/* 并行汇聚后注记（GIS 节点）：次级灰，不抢状态语义 */
+.tl-joinhint { color: var(--fs-ink-400); }
 .tl-step__d {
   margin-top: 2px;
   font-size: 11px;

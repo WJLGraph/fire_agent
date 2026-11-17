@@ -605,6 +605,7 @@ class RagService:
             [f"[来源 {i + 1}（文档：{r.get('document_title', '未知')}）]: {r['content']}" for i, r in enumerate(refs)]
         )
         return f"""你是一个森林火险知识助手（RagAgent）。请严格根据下面的参考文档回答用户问题。
+你的全部内部思考（reasoning/思考过程）与最终回答都必须使用简体中文，禁止用英文书写思考。
 
 要求：
 1. 回答必须基于参考文档中的内容，不得编造文档中不存在的信息；
@@ -613,13 +614,14 @@ class RagService:
    禁止用「根据文档」「资料显示」等文字代替角标，也不要遗漏；
 3. 如果参考文档无法覆盖问题，请明确说明"知识库文档中未找到该信息"；
 4. 用简洁、专业的中文回答，适合用分点/小标题时使用 markdown 组织；
-5. 直接输出最终回答，不要输出思考过程或 <think> 内容。
+5. 回答正文只写最终结论，不要包含 <think> 标签。
 
 参考文档：
 {context_text}
 
 用户问题：{query}
 
+（提醒：思考过程与回答都用简体中文。）
 回答："""
 
     def answer(self, query: str, context: dict = None, top_k: int = None,
@@ -689,7 +691,8 @@ class RagService:
 1. 回答必须基于参考文档中的内容，不得编造文档中不存在的信息；
 2. 在回答中引用对应的来源编号，例如「根据[来源1]…」；
 3. 如果参考文档无法覆盖问题，请明确说明"知识库文档中未找到该信息"；
-4. 用简洁、专业的中文回答。
+4. 用简洁、专业的中文回答；
+5. 内部思考过程请用中文书写，与回答语言保持一致。
 
 参考文档：
 {context_text}
@@ -706,7 +709,10 @@ class RagService:
             answer = f"RagAgent 调用 LLM 失败，已返回原始检索片段。\n\n检索到 {len(refs)} 个相关片段，详见下方引用来源。（{e}）"
         else:
             if llm_result is not None:
-                reasoning, answer = _split_think(llm_result.text)
+                field_reasoning, answer = _split_think(llm_result.text)
+                # 思考来源并存：原生 reasoning 字段（AMD/coarena 思考型模型）+ 正文内 <think> 段
+                reasoning = "\n".join(
+                    t for t in ((llm_result.reasoning or "").strip(), field_reasoning) if t)
             else:
                 answer = (f"RagAgent 调用 LLM 失败（所有模型通道均不可用），已返回原始检索片段。\n\n"
                           f"检索到 {len(refs)} 个相关片段，详见下方引用来源。")

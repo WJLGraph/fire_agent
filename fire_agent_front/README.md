@@ -1,517 +1,427 @@
-# 焰哨 FlameSentry · 智慧火险预警与多智能体协作平台 —— 前端（fire_agent_front）
+# 焰哨 · 森林火险多智能体分析与预警平台（前端）
 
-> **当前版本**：v1.0.1（含 v1.0.1 后续迭代：前端工程结构重构 / 视觉体系 v2 / 2D-3D 地图迁移 / 知识库原件阅读 / 安全加固与流式可靠性，详见 [10. 版本记录](#10-版本记录)）
-> 本项目是「焰哨 FlameSentry · 智慧火险预警与多智能体协作平台」（现实使用名：**焰哨多Agent与可视化平台**）的前端部分，基于 **Vue 3 + Vite + OpenLayers + Three.js + ECharts + Element Plus** 构建。
-> 配套后端：[fire_agent_back](https://gitee.com/WJLGraph/Fire_agent_back)（FastAPI + PostgreSQL/PostGIS + LangChain/LangGraph）
-> 完整的系统设计文档见后端仓库《整体实现.md》。
-> **在线演示**：https://wjl2004.ffuf.cn/　or　https://8.156.67.47/login
-> **演示账户**：test / 123456
-> **GitHub 仓库**：https://github.com/wjl-cong/fire_agent（欢迎 Star）
+> 版本 1.0.1 · 更新时间 2026-11-17 · 本文档由当前仓库代码逐文件核对撰写；逐模块实现拆解见 [整体实现.md](整体实现.md)，后端对接见 [fire_agent_back](../fire_agent_back/README.md)
+
+焰哨前端是基于 **Vue 3 + Vite** 的工程化单页应用，为「云南省森林火险智能分析与预警平台」提供全部可视化与交互能力：**OpenLayers 2D 作战地图 + Three.js 3D 地形**、自然语言智能查询、RAG 知识库流式问答、**多智能体协作（SSE 流式 + HITL 人工审批）**、报告中心、系统管理，以及一个 **GSAP + WebGL 驱动的公开介绍站**。所有网络请求走唯一出口 `src/api/http.js`，JWT 只进请求头不进 URL。
+
+[![Vue](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs&logoColor=white)](https://vuejs.org/)
+[![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
+[![Element Plus](https://img.shields.io/badge/Element_Plus-2.9-409EFF)](https://element-plus.org/)
+[![OpenLayers](https://img.shields.io/badge/OpenLayers-10-1C3C55)](https://openlayers.org/)
+[![Three.js](https://img.shields.io/badge/Three.js-0.186-000000?logo=threedotjs&logoColor=white)](https://threejs.org/)
+[![ECharts](https://img.shields.io/badge/ECharts-5.6-AA344D?logo=apacheecharts&logoColor=white)](https://echarts.apache.org/)
+
+![总体效果](README.assets/01总体效果.png)
 
 ---
 
 ## 目录
 
-1. [项目简介](#1-项目简介)
-2. [技术栈](#2-技术栈)
-3. [项目结构](#3-项目结构)
-4. [页面功能详解](#4-页面功能详解)
-5. [前端 API 模块与后端端点对照](#5-前端-api-模块与后端端点对照)
-6. [环境要求](#6-环境要求)
-7. [快速启动](#7-快速启动)
-8. [构建与部署](#8-构建与部署)
-9. [常见问题](#9-常见问题)
-10. [版本记录](#10-版本记录)
+- [功能页面总览](#功能页面总览)
+- [总体架构](#总体架构)
+- [技术栈](#技术栈)
+- [目录结构](#目录结构)
+- [快速开始](#快速开始)
+- [路由与权限](#路由与权限)
+- [网络层与认证（http.js）](#网络层与认证httpjs)
+- [Agent 协作中心（SSE 流式 + HITL 审批）](#agent-协作中心sse-流式--hitl-审批)
+- [知识库 RAG 问答](#知识库-rag-问答)
+- [作战大屏与地图](#作战大屏与地图)
+- [智能查询](#智能查询)
+- [专题图表](#专题图表)
+- [报告中心](#报告中心)
+- [系统管理](#系统管理)
+- [五级火险口径（全站唯一事实源）](#五级火险口径全站唯一事实源)
+- [公开介绍站（/welcome）](#公开介绍站welcome)
+- [主题与动效纪律](#主题与动效纪律)
+- [部署](#部署)
+- [相关文档](#相关文档)
 
 ---
 
-## 1. 项目简介
+## 功能页面总览
 
-前端为**前后端分离架构**的 SPA 应用，共 8 个页面路由，覆盖火险治理全流程：
+| 路由 | 页面 | 能力（实现入口） |
+| --- | --- | --- |
+| `/welcome` + features/workflow/technology/about | 公开介绍站（免登录） | Hero WebGL 场景、滚动叙事、七环节流水线点亮、技术栈口径页（`src/views/welcome/` + `usePubMotion`） |
+| `/login` | 登录 / 注册 | 双 tab、`?redirect=` 回跳、提交重入保护（`views/login/index.vue` + `stores/auth.js`） |
+| `/dashboard` | 作战大屏 | 统计卡（16 州市 / 5411 历史火点 / 6 协作智能体 / DB·模型状态灯）、2D/3D 地图切换、火情视觉识别、TTS 语音播报、预警列表（`views/dashboard/`，9 个子组件） |
+| `/smart-query` | 智能查询 | 自然语言 → 解析说明 + 表格 + 图表 + 地图联动 + 查询历史复用（`views/smart-query/`，6 个子组件） |
+| `/knowledge-base` | RAG 知识库 | 文档上传与向量化状态、检索测试、SSE 流式问答（含引用角标与任务进程抽屉）（`views/knowledge-base/`，8 个子组件） |
+| `/agent-center` | Agent 协作中心 | 任务创建、八节点步骤时间线、思考流面板、报告增量渲染、HITL 审批三动作、历史回放（`views/agent-center/`，8 个子组件） |
+| `/report-center` | 报告中心 | 列表/详情/导出 md·html/删除（`views/report-center/`） |
+| `/profile` | 个人中心 | 资料与改密、主题与动效偏好（`views/profile/index.vue`） |
+| `/chart/*` | 专题图表 ×4 | 历史火点频次/等级、预测占比/区域分布，全屏放大（`views/chart/` + `useRiskAnalytics`） |
+| `/admin` | 系统管理（仅管理员） | 体检总览、模型管理（五供应商子页）、Agent、数据源、日志、用户管理（`views/admin/`，12 个文件） |
 
-| 页面           | 路由                | 权限     | 核心能力 |
-| -------------- | ------------------- | -------- | -------- |
-| 登录 / 注册    | `/login`            | 公开     | JWT 登录、注册即登录、`?redirect=` 回跳 |
-| 作战大屏       | `/dashboard`        | 登录     | 历史火点 / 预测火险 / 州市边界 / 热力图 / 聚合 / 绘制量测 / 导出 PNG + 4 图表；2D / 3D 地图一键切换（Three.js 数字孪生）；左侧 AI 火情识别侧栏（视觉模型识别 + 历史回看 + Markdown 渲染 + 语音播报） |
-| 智能查询       | `/smart-query`      | 登录     | 自然语言 → 意图解析 → 摘要 / 表格 / 图表 / 地图四维联动；查询历史后端持久化（同文本去重）；语音输入自动查询 + 摘要播报 |
-| 知识库         | `/knowledge-base`   | 登录     | 文档上传管理 + RAG 问答（流式打字机 + 非流式兜底）+ 引用来源 + 文档全文阅读 + PDF 原件内嵌预览 / 下载；语音提问 + 回答播报 |
-| Agent 协作中心 | `/agent-center`     | 登录     | 多 Agent 流水线（7 步，含「人工审核通过」HITL）SSE 节点级流式进度 + 深度思考面板（多轮 thinking_rounds、思考与草稿同显）+ HITL 人工审批（通过 / 编辑 / 驳回）+ 质量评审三态展示 + 任务历史完整回放 + 系统能力面板；语音下发任务 + 报告播报 |
-| 报告中心       | `/report-center`    | 登录     | 报告列表 / 详情 / 类型筛选 / 模型名徽标 / 导出 Markdown / HTML / 打印 PDF（删除为软删）；报告语音播报 |
-| 个人中心       | `/profile`          | 登录     | 侧栏头像入口，修改邮箱 / 修改密码 |
-| 系统管理       | `/admin`            | 仅 admin | 系统总览 / 数据源 / 模型接入（五提供商 + AMD 四类能力 + 百炼免费额度目录 + 额度快照 + coarena 实时目录）/ Agent 参数 / 日志 / 用户管理 |
+## 总体架构
 
-**设计特色**：
+前端自身分五层：**入口装配 → 路由守卫 → 网络层（唯一出口）→ 状态层（Pinia + 模块级单例）→ 视图层（页面/组件）**。跨页面的流式状态不放进组件（路由卸载即销毁），而是放进**模块级单例**（`useAgentStreamState` / `useKbQa`），登出时统一清零防串号。
 
-- **Agent 风味贯穿全系统**：大屏展示 DataAgent 数据管线状态与 VisionAgent 火情识别侧栏、查询页展示 QueryAgent 解析过程、知识库展示 RagAgent 检索过程、报告中心标识 ReportAgent 生成来源；
-- **3D 数字孪生大屏**：`components/map/Map3D.vue`（Three.js）——州市面片挤出 + 侧面扫光 shader + 贝塞尔飞线 + 火点屏幕空间聚类柱（40px 贪心聚类，与 2D OpenLayers Cluster 缩放行为镜像联动），与 2D 地图一键切换；
-- **SSE 流式 Agent + HITL 人机协同**：`openTaskStream` 以 `fetch` + `Authorization` 请求头消费节点级流式进度（断线自动降级拉详情，重连首帧 `report_snapshot` 补齐本轮已产出内容），报告草稿经人工「通过 / 编辑 / 驳回」审批后才定稿落报告中心；
-- **统一 HTTP 内核**：全站请求收敛到 `api/http.js`（自动 Bearer、401 登出跳转、错误信封解析、上传进度、流式读取），业务页面不再直接写 `fetch`；
-- **明暗双主题 + 视觉体系 v2**：`gis-theme.css` token + `theme-v2.css` 视觉层，`html.dark` 切换，首屏提前应用避免闪烁；可通过 `localStorage.fire_agent_theme_v2 = 'off'` 回退旧视觉；
-- **全链路语音交互**：`utils/speech.js` 统一封装录音（Web Audio API 采集 PCM → 纯前端编码 WAV）与播报（TTS 音频流播放），五个 AI 页面支持语音输入自动执行、结果一键播报；
-- **降级兜底**：大屏后端 API 失败自动降级本地 JSON，核心页面永不白屏；
-- **等级同源**：5 级火险颜色 / 文案统一由 `utils/riskLevel.js` 管理，与后端分档完全一致。
+```mermaid
+flowchart TB
+    subgraph ENTRY["入口装配"]
+        HTML["index.html<br/>CDN: ol 兼容构建 / FileSaver / iconfont<br/>meta referrer: no-referrer"] --> MAIN["main.js<br/>主题预应用 → Pinia/Router/ElementPlus(zhCn)<br/>样式按序加载 → 挂载 → 点击反馈"]
+    end
 
----
+    MAIN --> ROUTER["router/index.js<br/>12 条路由 · 守卫 · 公开页 View Transitions"]
 
-## 2. 技术栈
+    subgraph NET["网络层 · 唯一出口"]
+        HTTP["api/http.js<br/>authFetch: Bearer 注入 / X-Token-Refresh 续期<br/>401 登出 · Raw 变体 · XHR 上传进度 · postStream"]
+        APIS["api/* 9 模块<br/>auth/dashboard/query/rag/agent/report/vision/admin"]
+        HTTP --- APIS
+    end
 
-| 类别        | 技术                     | 版本      | 用途 |
-| ----------- | ------------------------ | --------- | ---- |
-| 框架        | Vue 3（Composition API） | ^3.5.13   | 全部页面使用 `<script setup>` |
-| 路由        | Vue Router               | ^4.5.0    | 14 条路由记录 + 登录 / 管理员守卫 |
-| 状态管理    | Pinia                    | ^3.0.1    | auth store + theme store（token / user / 主题持久化） |
-| UI 组件库   | Element Plus             | ^2.9.6    | 表格 / 分页 / 上传 / 消息 / 确认框（中文语言包 + 自动按需导入） |
-| 地图引擎    | OpenLayers               | ^10.4.0   | 天地图底图、火点聚合、热力图、边界、绘制量测 |
-| 3D 引擎     | Three.js                 | ^0.186.1  | 数字孪生大屏（挤出面片 / 飞线 / 聚类柱 / CSS2D 标签） |
-| 空间计算    | Turf.js                  | ^7.2.0    | 绘制面积 / 距离量测 |
-| 图表        | ECharts                  | ^5.6.0    | 大屏 4 图表 + 智能查询结果图表（GIS 暗色主题） |
-| 热力渲染    | webgl-heatmap            | ^0.2.3    | 火点密度热力图 |
-| 构建工具    | Vite                     | ^6.1.0    | dev server + `/api`、`/tianditu` 双代理 |
-| 辅助库      | file-saver / moment      | ^2.0.5 / ^2.30.1 | 地图导出、时间处理 |
-| 代码质量    | ESLint 9 + oxlint        | dev       | 双 lint（`npm run lint`） |
+    ROUTER --> VIEWS
 
----
+    subgraph STATE["状态层"]
+        AUTH["stores/auth<br/>token/user 持久化 · 登出清单例"]
+        THEME["stores/theme<br/>亮暗主题 data-theme"]
+        AGS["useAgentStreamState<br/>模块级单例: 报告/思考/轮次缓冲"]
+        KBQ["useKbQa<br/>模块级单例: 问答流 + 任务进程"]
+        TS["useTaskStream<br/>SSE 订阅 + 180ms 批量 flush"]
+    end
 
-## 3. 项目结构
+    subgraph VIEWS["视图层"]
+        DASH["dashboard<br/>Map2D/Map3D · 火情识别 · 预警"]
+        AGENT["agent-center<br/>时间线/思考流/审批面板"]
+        OTHER["smart-query / knowledge-base /<br/>report-center / admin / chart / welcome"]
+    end
 
+    APIS --> BE["后端 FastAPI :8000<br/>HTTP + SSE"]
+
+    AUTH --> AGS
+    AUTH --> KBQ
+    TS --> AGS
+    DASH --> OTHER
 ```
+
+## 技术栈
+
+| 类别 | 选型（口径 = package.json） |
+| --- | --- |
+| 框架 | Vue `^3.5.13` + Vue Router `^4.5.0` + Pinia `^3.0.1` |
+| 构建 | Vite `^6.1.0` + @vitejs/plugin-vue；unplugin-auto-import / unplugin-vue-components（ElementPlusResolver） |
+| UI | Element Plus `^2.9.6`（main.js 全局注册 + 中文语言包 zhCn） |
+| 图表 | ECharts `^5.6.0` |
+| 地图 | OpenLayers `ol ^10.4.0` + `@turf/turf ^7.2.0`（空间计算）+ `webgl-heatmap ^0.2.3`（热力） |
+| 3D | Three.js `^0.186.1`（仅动态 `import('three')`，3D 地形与公开站 WebGL） |
+| 动效 | GSAP `^3.15.0` + Lenis `^1.3.27`（平滑滚动，仅公开站） |
+| 工具 | file-saver `^2.0.5`、moment `^2.30.1`、sass-embedded |
+| 质量 | ESLint 9 + eslint-plugin-vue + oxlint + npm-run-all2 |
+
+## 目录结构
+
+```text
 fire_agent_front/
-├── vite.config.js                  ← /api 代理到 http://localhost:8000；
-│                                       /tianditu 代理天地图并剔除 referer（规避 403）；
-│                                       Element Plus 自动导入，@ 别名指向 src
-├── .env.example                    ← VITE_TIANDITU_KEY / VITE_AMAP_KEY
-├── package.json                    ← 依赖与脚本（dev / build / preview / lint:oxlint / lint:eslint / lint）
-└── src/
-    ├── main.js                     ← 入口：注册 Pinia / Router / Element Plus 中文包；
-    │                                  OpenLayers Canvas willReadFrequently patch；首屏提前应用主题
-    ├── App.vue                     ← 轻量路由容器
-    ├── router/
-    │   ├── index.js                ← 14 条路由记录 + 全局守卫（登录鉴权 + admin 权限）
-    │   └── navItems.js             ← 侧栏导航定义（含 adminOnly 过滤，图标名由 AppIcon 渲染）
-    ├── layout/MainLayout.vue       ← 主框架：72px 侧栏（图标 + 11px 文字）+ 折叠 + 主题切换 + 头像进个人中心
-    ├── stores/
-    │   ├── auth.js                 ← 认证状态（token / user → localStorage，login / register / logout / updateUser）
-    │   └── theme.js                ← 主题状态（html.dark + html.theme-v2，localStorage 持久化）
-    ├── api/                        ← 统一数据层（页面不直接写 fetch）
-    │   ├── http.js                 ← HTTP 内核：authFetch / parseJson / get / post / put / del /
-    │   │                              postFormJson / postFormWithProgress / postStream
-    │   ├── auth.js                 ← PUT /auth/me、PUT /auth/me/password（登录注册由 stores/auth.js 负责）
-    │   ├── dashboard.js            ← 大屏历史火点 / 预测火险
-    │   ├── query.js                ← 智能查询执行 + 查询历史
-    │   ├── rag.js                  ← 文档管理 / 问答 / 问答历史
-    │   ├── agent.js                ← 任务 CRUD / 审批恢复 / SSE 流订阅（fetch + Authorization） / 能力与状态
-    │   ├── report.js               ← 报告列表 / 详情 / 删除 / 导出
-    │   ├── admin.js                ← 系统状态 / 配置 / 日志 / 模型目录 / 额度 / 测试 / 用户
-    │   └── vision.js               ← 火情识别 / 图片流 / TTS / ASR
-    ├── composables/
-    │   ├── useTaskStream.js        ← Agent SSE 订阅（report_snapshot / step / report_think / think_reset / report_delta / approval / report / error + 180ms 增量缓冲批量 flush + 运行期 4s 详情轮询兜底）
-    │   ├── useRiskAnalytics.js     ← 火险预警评分 / 等级 / 州市列表 / 预测 GeoJSON / 图表数据源
-    │   ├── useRequest.js           ← 请求 loading / error 封装
-    │   ├── useResizeObserver.js    ← 图表容器尺寸监听
-    │   ├── useCountUp.js           ← 数字滚动动画
-    │   └── useThemeTokens.js       ← JS 侧读取主题 CSS 变量
-    ├── components/
-    │   ├── base/                   ← AppIcon / AppBadge / AppEmpty / AppIconButton / AppPanel /
-    │   │                              AppSectionTitle / AppSegmentedControl
-    │   ├── common/                 ← HistoryPanel / MarkdownView / SpeakButton / VoiceInputButton
-    │   ├── chart/                  ← EChart 封装 / ChartFullscreenDialog
-    │   ├── map/
-    │   │   ├── Map2D.vue           ← OpenLayers 2D 核心地图（天地图底图 / 聚合 / 热力 / 边界 / 高亮图层）
-    │   │   └── Map3D.vue           ← Three.js 数字孪生（挤出面片 / 扫光 / 飞线 / 聚类柱 / CSS2D 标签）
-    │   ├── clock.vue               ← 实时时钟
-    │   └── SystemCapabilities.vue  ← 系统能力面板（GET /agent/capabilities）
-    ├── utils/
-    │   ├── speech.js               ← 语音：录音 PCM → 16bit WAV（ASR）+ TTS 播报（480 字截断）
-    │   ├── markdown.js             ← Markdown 安全渲染（HTML 转义）
-    │   ├── riskLevel.js            ← 5 级火险颜色 / 文案（与后端分档一致）
-    │   ├── config.js               ← API_V1 等常量
-    │   ├── themeTokens.js          ← 主题 token 读取
-    │   ├── llmProviders.js         ← 提供商展示名 / 徽标映射
-    │   ├── reportMeta.js           ← 报告类型 / 状态元数据
-    │   ├── map3dGeo.js / map3dMaterial.js / map3dTheme.js ← 3D 几何、材质、主题
-    │   ├── cityCenter.js / parseGeoData.js / setPointStyle.js / timeWeather.js
-    │   ├── draw.js / computed.js / downLoad.js
-    │   └── …
-    ├── style/
-    │   ├── common.css              ← 全局基础样式
-    │   ├── gis-theme.css           ← 明暗双主题 CSS 变量 token（html.dark 切换）
-    │   ├── theme-v2.css            ← 视觉体系 v2（页头 / 卡片 / 按钮 / 表格 / 发丝线 / 方角徽标）
-    │   └── markdown.css            ← Markdown 正文排版
-    ├── views/
-    │   ├── login/index.vue                     ← 登录 / 注册双模式
-    │   ├── dashboard/                          ← 作战大屏（index + 8 个子组件）
-    │   │   ├── index.vue
-    │   │   ├── AnimNumber.vue                  ← 数字滚动
-    │   │   ├── ClusterDrawer.vue               ← 聚合点详情抽屉
-    │   │   ├── DashboardTopBar.vue             ← 顶栏（时钟 / 天气 / 视图切换 / 数据管线状态）
-    │   │   ├── FireWarningBar.vue              ← 火险预警条（评分 / 等级 / 摘要）
-    │   │   ├── MapOverlays.vue                 ← 地图浮层（图例 / 工具）
-    │   │   ├── MapToolbar.vue                  ← 底图 / 图层 / 量测 / 导出
-    │   │   ├── RailFilterPanel.vue             ← 左栏筛选（州市 / 日期 / 数据类型）
-    │   │   └── VisionRail.vue                 ← AI 火情识别侧栏
-    │   ├── smart-query/                        ← 智能查询（index + 5 个子组件）
-    │   │   ├── index.vue
-    │   │   ├── QueryHistoryRail.vue
-    │   │   ├── QueryInputPanel.vue
-    │   │   ├── QueryParsePanel.vue
-    │   │   ├── QueryResultMap.vue
-    │   │   └── QueryResultPanel.vue
-    │   ├── knowledge-base/                     ← 知识库（index + 6 个子组件）
-    │   │   ├── index.vue
-    │   │   ├── KbAnswerPanel.vue
-    │   │   ├── KbDocReader.vue                 ← 文档全文 / PDF 原件内嵌预览浮层
-    │   │   ├── KbDocsPanel.vue
-    │   │   ├── KbQaInput.vue
-    │   │   ├── KbReferenceList.vue
-    │   │   └── KbRetrievalPanel.vue
-    │   ├── agent-center/                       ← Agent 协作中心（index + 7 个子组件）
-    │   │   ├── index.vue
-    │   │   ├── AgentPipeline.vue
-    │   │   ├── AgentReportView.vue
-    │   │   ├── AgentStreamView.vue
-    │   │   ├── ApprovalPanel.vue
-    │   │   ├── TaskFormCard.vue
-    │   │   └── TaskHistoryList.vue
-    │   ├── report-center/                      ← 报告中心
-    │   │   ├── index.vue
-    │   │   ├── ReportDetailPanel.vue
-    │   │   └── ReportListPanel.vue
-    │   ├── admin/                              ← 系统管理
-    │   │   ├── index.vue                       ← 外壳 + 6 Tab
-    │   │   ├── AdminOverview.vue
-    │   │   ├── AdminDatasource.vue
-    │   │   ├── AdminModel.vue                  ← 模型接入外壳（五提供商）
-    │   │   ├── AdminModelAliyun.vue            ← 百炼模型目录 + 免费额度
-    │   │   ├── AdminModelAmd.vue               ← AMD 四类能力模型目录
-    │   │   ├── AdminModelLongcat.vue           ← LongCat 模型目录
-    │   │   ├── AdminModelCoarena.vue           ← coarena 实时目录 + 每日免费名单
-    │   │   ├── AdminModelOllama.vue            ← Ollama 本地模型
-    │   │   ├── AdminAgent.vue
-    │   │   ├── AdminLogs.vue
-    │   │   └── AdminUsers.vue
-    │   ├── chart/                              ← 大屏 4 图表
-    │   │   ├── historicalFireHazardLevel.vue   ← 历史火险等级分布
-    │   │   ├── historicalFireFrequency.vue     ← 历史火点频次
-    │   │   ├── proportionFireRiskWarnings.vue   ← 预测火险预警占比
-    │   │   └── distributionFireRiskWarning.vue  ← 预测火险分布
-    │   └── profile/index.vue                   ← 个人中心
-    └── assets/                     ← 本地兜底数据：Yunnan_fire.json / Yunnan_border.json /
-                                        predict_2025_2026_daily.json / predict_2025_2026_month.json
+├── index.html                  # 入口：CDN(ol 兼容构建/FileSaver/iconfont) + no-referrer
+├── vite.config.js              # base './'；/api 与 /tianditu 开发代理(剔 Referer)
+├── nginx.conf                  # 生产：/api 反代(SSE 关缓冲) + /tianditu 瓦片代理 + SPA 回退
+├── Dockerfile                  # node:20 构建 → nginx:alpine 托管 + healthcheck
+├── src/
+│   ├── main.js                 # 装配：主题预应用 → 插件注册 → 样式按序 → 挂载 → 点击反馈
+│   ├── router/                 # index.js 路由表+守卫；navItems.js 导航清单
+│   ├── api/                    # http.js 唯一出口 + 8 业务模块（auth/dashboard/query/
+│   │                           #   rag/agent/report/vision/admin）
+│   ├── stores/                 # auth(token 持久化/续期/登出清单例)、theme
+│   ├── composables/            # 11 个：useTaskStream / useAgentStreamState / useKbQa /
+│   │                           #   useMotionPreference / usePubMotion / useCountUp /
+│   │                           #   useRequest / useResizeObserver / useReveal /
+│   │                           #   useRiskAnalytics / useThemeTokens
+│   ├── utils/                  # 19 个：riskLevel(五级口径) / markdown(手写渲染) /
+│   │                           #   thinkText(思考轮次合并) / themeTokens / llmProviders /
+│   │                           #   speech / cityCenter / map3d* / parseGeoData / draw…
+│   ├── components/
+│   │   ├── base/               # AppPanel/AppEmpty/AppSegmentedControl 等 8 个通用件
+│   │   ├── map/                # Map2D(OpenLayers 全功能) / Map3D(Three.js 地形)
+│   │   ├── chart/              # EChart 封装 + ChartFullscreenDialog
+│   │   ├── agent-center/       # AgentThinkPanel 思考流面板
+│   │   ├── common/             # MarkdownView / SpeakButton / VoiceInputButton / HistoryPanel
+│   │   └── welcome/            # PubPage/PubHeader/PubFooter/PubPager + HeroGL/TerrainGL/
+│   │                           #   AgentNetGL/FlowField + DigitRoll/QtCursor/yunnanGeo
+│   ├── views/                  # welcome(5) / login / dashboard / smart-query /
+│   │                           #   knowledge-base / agent-center / report-center /
+│   │                           #   profile / admin(12 文件) / chart(4)
+│   ├── style/                  # theme-v2(令牌) / qt / gis-theme / markdown /
+│   │                           #   ui-polish / click-feedback / common
+│   └── assets/                 # Yunnan_fire.json / Yunnan_border.json /
+│                               #   predict_2025_2026_*.json / GTWR_Predicted_Risk_2025_2026.csv /
+│                               #   yunnan_terrain_normal.png
+├── README.assets/              # 演示截图与动图（本文引用）
+├── docs/                       # 设计文档与毕业论文分册
+└── specs/                      # 公开站审计 spec 存档
 ```
 
-### 3.1 分层约定
-
-- `views/*` 只做页面编排，复杂区块拆成同目录子组件；重构后**无单文件超过 800 行**。
-- 所有后端请求经 `api/*`，页面不直接调用 `fetch`；`api/http.js` 是唯一 HTTP 内核。
-- 跨页面复用的纯计算逻辑放 `composables/`（如 `useTaskStream`、`useRiskAnalytics`），不持有地图实例。
-- 视觉 token 只从 `gis-theme.css` / `theme-v2.css` 取，不在组件里写死颜色。
-
-### 3.2 历史遗留文件清理
-
-以下早期残留文件（git 未跟踪、无任何页面引用）已于 2026-11-01 统一删除，`unplugin-vue-components` 的 `Map3D` 命名冲突警告随之消除：
-
-- `src/components/map.vue`（已被 `src/components/map/Map2D.vue` 取代）
-- `src/components/Map3D.vue`（已被 `src/components/map/Map3D.vue` 取代）
-- `src/utils/authFetch.js`（已内联进 `src/api/http.js`）
-- `src/utils/echartsGisTheme.js`（已被 `utils/riskLevel.js` 的 `RISK_COLORS` 取代）
-
----
-
-## 4. 页面功能详解
-
-### 4.1 登录 / 注册页（`/login`）
-
-- 登录 / 注册双模式一键切换，表单校验（用户名 ≥2 字符、密码 ≥6 位、两次密码一致）
-- 登录 / 注册成功后自动登录（JWT 存 `localStorage.fire_agent_token`），按 `?redirect=` 回跳原页面
-- 登录页不渲染侧栏（BlankLayout），深色玻璃拟态卡片 UI
-
-### 4.2 作战大屏（`/dashboard`）
-
-- **数据流**：`Promise.all` 并发请求历史火点（5000 条上限）/ 逐日预测 / 逐月预测，任一失败自动降级本地 JSON
-- **2D 地图**（`components/map/Map2D.vue`，OpenLayers）：天地图底图、火点聚合（Cluster distance=40，点击弹出 `ClusterDrawer` 详情）、webgl 热力图、16 州市边界、多边形 / 线绘制 + Turf.js 量测、导出 PNG
-- **3D 数字孪生地图**（`components/map/Map3D.vue`，Three.js）：州市面片挤出 + 侧面扫光 shader + 贝塞尔飞线 + 火点屏幕空间聚类柱（40px 贪心聚类，与 2D 行为镜像联动）+ ExtrudeGeometry 实心基座垫块；明暗双主题、入场俯冲、悬停抬升、`city-click` 高亮 2D 图层；顶栏 2D / 3D 一键切换；**区域定位聚焦**（`focusCity()`：大屏「检索」/点击州市时相机 1.2s 飞向目标州市上空，目标面片持续抬升，其余州市数据柱隐藏防遮挡；dock「全省」按钮双模式常驻，一键复原全省视图与数据柱）
-- **火险预警**（`FireWarningBar.vue` + `composables/useRiskAnalytics.js`）：基于 `Final_Fire_Index`（逐日）或 `Risk_Score`（逐月）计算整体评分、5 级等级、州市风险列表与动态摘要
-- **图表**（ECharts，`views/chart/`）：历史火险等级分布 / 历史火点频次 / 预测火险预警占比 / 预测火险分布；支持全屏查看
-- **顶栏**（`DashboardTopBar.vue`）：实时时钟、高德天气、逐日 / 逐月视图切换、DataAgent 数据管线状态
-- **左侧 AI 火情识别侧栏**（`VisionRail.vue`，可折叠 34px ↔ 310px）：拖拽上传火场照片 → 视觉模型识别 → 结果 Markdown 渲染（火情判定 / 场景描述 / 严重程度 / 处置建议）→ 语音播报；识别历史点击回看（鉴权图片流），单条删除
-
-### 4.3 智能查询（`/smart-query`）
-
-- 自然语言输入（textarea + Ctrl+Enter + 4 个示例标签）+ 语音输入（录音 → ASR → 自动执行查询）
-- **QueryAgent 解析面板**（`QueryParsePanel.vue`）：意图（历史 / 预测 / 摘要）/ 结构化参数 chips / 解析方式徽标（`llm` / `keyword`）/ 解析说明
-- **四维结果联动**：摘要卡片（语音播报）/ 表格（动态列 el-table）/ 图表（柱 · 折 · 饼）/ 地图（`QueryResultMap.vue`，GeoJSON 风险分档配色 + 自适应缩放）
-- **查询历史侧栏**（`QueryHistoryRail.vue`）：展开 / 折叠、落库后端（同文本自动去重）、按用户隔离、分页、单条删除、解析方式标注、点击回显完整结果
-
-### 4.4 知识库 RAG（`/knowledge-base`）
-
-- **左侧文档面板**（`KbDocsPanel.vue`，折叠式）：拖拽 / 点击上传（PDF / TXT / MD），上传进度条、状态徽标、单条删除、提示词分类
-- **右侧问答区**（`KbQaInput.vue` / `KbAnswerPanel.vue`）：示例问题、语音提问（识别完成自动提交）、回答卡片（LLM / 关键词徽标 + 语音播报）
-- **检索过程**（`KbRetrievalPanel.vue`）：命中文档 / 分片数 / 检索方式（hybrid / keyword + rerank）展示
-- **引用来源**（`KbReferenceList.vue`）：相关性分数 + 点击展开全文
-- **文档阅读**（`KbDocReader.vue`）：`GET /rag/documents/{id}/content` 分片拼接全文，纸张式阅读浮层；PDF 走 `GET /rag/documents/{id}/file` 内嵌预览并提供下载原件
-- **流式问答**：优先 `POST /rag/ask/stream`（SSE 打字机增量渲染，来源引用随流结束附上），失败 / 不支持自动回退非流式接口兜底
-
-### 4.5 Agent 协作中心（`/agent-center`）
-
-- 任务输入（`TaskFormCard.vue`，textarea + Ctrl+Enter + 示例任务）+ 语音输入（识别完成自动执行任务）
-- **Agent 系统状态条**：`GET /agent/status` 6 个 Agent 就绪状态点（含 Reviewer）
-- **流水线可视化**（`AgentPipeline.vue`）：拆解任务 → 查询数据 → 分析 GIS → 检索知识 → 生成报告 → 质量评审 → 人工审核通过，步骤逐个点亮（completed 绿 / running 黄脉冲 / pending 灰）；兼容旧任务时第 7 步（人工审核）可按需隐藏；实际后端图为 8 节点（含无 UI 的 `join`）
-- **SSE 节点级流式进度**（`composables/useTaskStream.js`）：`openTaskStream` 以 `fetch` + `Authorization: Bearer` 订阅 `GET /agent/tasks/{id}/stream`（token 不进查询参数），实时接收节点进度与 `report_delta` 报告增量（打字机渲染，180ms 批量 flush）；连接首帧 `report_snapshot` 补齐本轮已产出正文 / 思考，流中断自动降级拉取任务详情兜底
-- **HITL 人工审批**（`ApprovalPanel.vue`）：报告草稿生成后任务暂停（报告暂不落报告中心），右列审批卡展示草稿，支持**通过并定稿 / 以编辑稿定稿 / 驳回重写（附意见）**，审批后任务继续、报告定稿落报告中心
-- **系统能力面板**（`SystemCapabilities.vue`，右列）：展示 `GET /agent/capabilities` 能力清单（LLM / 检查点 / 编排 / 数据 / RAG / 记忆 / MCP / 观测 / 评估 / 降级）
-- **执行过程摘要**（`AgentStreamView.vue`）+ Markdown 报告渲染（`AgentReportView.vue`，语音播报）+ ReportAgent 徽标；流水线收起时分析报告卡铺满剩余高度（`flex: 1`，正文自身滚动）
-- **任务历史侧栏**（`TaskHistoryList.vue`）：落库后端、点击回放、单条删除；回放链路：本地缓存 → `GET /agent/tasks/{task_id}` 拉取持久化步骤（`agent_task_steps`）与关联报告 → 完整还原
-
-### 4.6 报告中心（`/report-center`）
-
-- 左侧列表面板（`ReportListPanel.vue`，折叠式）：类型筛选（全部 / 日报 / 周报 / 月报 / 专项）+ 分页 + 类型徽标 / 标签 / 摘要 + 单条删除
-- **模型名徽标**：列表与详情展示生成模型——`llm_model` 优先（如 qwen-max），无模型名回退供应商名「阿里百炼 / AMD GPU Cloud / LongCat / Ollama / coarena」
-- **删除为软删**：用户自删仅对自己隐藏（管理员仍可见），管理员删除为全局软删
-- 右侧详情（`ReportDetailPanel.vue`）：Markdown 正文渲染 + 语音播报（摘要 + 正文）/ 导出 Markdown / 导出 HTML / 打印另存 PDF / 删除
-- ReportAgent 徽标标识 Agent 自动生成的报告
-
-### 4.7 系统管理（`/admin`，仅管理员）
-
-| Tab        | 功能 |
-| ---------- | ---- |
-| 系统总览   | 版本、数据库状态、LLM 可用性、6 Agent 状态卡片（空值兜底） |
-| 数据源     | 数据库地址（脱敏）+ 连接测试 |
-| 模型接入   | 五提供商区块（阿里百炼 / AMD GPU Cloud / LongCat / Ollama / coarena）：提供商切换、API Key（脱敏 `sk-***xxx`）、模型选择、保存即写 .env 热生效、LLM 真实 invoke 测试；**百炼免费额度目录**（5 大类 Tab：大语言 / 视觉 / 全模态 / 语音 / 向量，实时校验可用性，按「免费优先 → 有效期长 → 当前使用 → 已验证」排序，一键「使用」切换）；**AMD 四类能力目录**（大语言 / 视觉 / 语音合成 / 文档识别，实时抓取 tokenfactory，标注免费 / 限额免费 / 付费）；**LongCat 模型目录**；**百炼额度快照**（5 类 + 账号配额表：剩余量 / 过期时间 / 状态）；**coarena 实时目录**（免 Key 拉取 `/models`；目录标价全 0 不作数，配 Key 后 1-token 实测账号级免费名单标注「每日免费/付费」——实测免费名单为 GPT-6 Luna / Gemini 3.8 Flash / DeepSeek V4.1 Flash 1017 三款（128K 上下文 / 16K 输出，视觉+工具+JSON Schema+推理档位），头部徽章与「实测免费名单」标签带实测时间戳（像百炼额度快照），每日 00:00 UTC 重置，`/limits` 今日额度 chips，一键「使用」切换） |
-| Agent 参数 | 编排温度 / 报告温度 / 最大 Agent 数 |
-| 系统日志   | 环形缓冲 200 条（Agent 任务 / 配置变更 / 用户管理 / 连接测试），30s 轮询自动刷新 |
-| 用户管理   | 用户列表、角色修改（防自改）、删除用户（防自删，连同其任务/报告/文档/历史一并清理） |
-
-### 4.8 个人中心（`/profile`）
-
-- 侧栏用户头像进入，支持修改邮箱（`PUT /auth/me`）与修改密码（`PUT /auth/me/password`，旧密码校验、两次新密码一致校验）
-
----
-
-## 5. 前端 API 模块与后端端点对照
-
-> 全部路径前缀 `/api/v1`。`api/http.js` 统一附加 `Authorization: Bearer <token>`；除 `GET /`、`GET /health`、`POST /auth/login`、`POST /auth/register`、`GET /dashboard/summary`（只回聚合计数）外，所有业务接口都要求登录，后端 62 条路由的鉴权口径由 `scripts/check_auth_coverage.py` 逐条校验。
->
-> JWT 为 HS256、`exp = iat + 15h` 的滑动会话：已认证响应可能带 `X-Token-Refresh`（CORS `expose_headers` 暴露），前端只在确有用户活动（10 分钟窗口）时吸收并替换本地 token，因此只有连续 15 小时无操作才需重新登录；token 内 `tv` 声明与 `users.token_version` 比对，改密 / 停用后旧 token 立即失效（无 `tv` 的旧 token 视为 0）。
-
-| 前端模块 | 函数 | 方法与端点 |
-| -------- | ---- | ---------- |
-| `stores/auth.js` | `login` / `register` | `POST /auth/login`、`POST /auth/register` |
-| `api/auth.js` | `updateMe` / `changePassword` | `PUT /auth/me`、`PUT /auth/me/password` |
-| `api/dashboard.js` | `fetchHistoryFires` / `fetchPredictRisks` | `GET /dashboard/history-fires`、`GET /dashboard/predict-risks` |
-| `api/query.js` | `execute` | `POST /query/execute` |
-| `api/query.js` | `fetchHistory` / `fetchHistoryDetail` / `clearHistory` / `deleteHistoryItem` | `GET /query/history`、`GET /query/history/{id}`、`DELETE /query/history`、`DELETE /query/history/{id}` |
-| `api/rag.js` | `fetchDocuments` / `uploadDocument` / `deleteDocument` | `GET /rag/documents`、`POST /rag/documents`（FormData）、`DELETE /rag/documents/{id}` |
-| `api/rag.js` | `fetchDocumentContent` | `GET /rag/documents/{id}/content` |
-| `api/rag.js` | `ask` / `askStream` | `POST /rag/ask`、`POST /rag/ask/stream`（SSE） |
-| `api/rag.js` | `fetchHistory` / `fetchHistoryDetail` / `clearHistory` / `deleteHistoryItem` | `GET /rag/history`、`GET /rag/history/{id}`、`DELETE /rag/history`、`DELETE /rag/history/{id}` |
-| `views/knowledge-base/KbDocReader.vue` | 原件预览 / 下载 | `GET /rag/documents/{id}/file`（直接构造鉴权 URL） |
-| `api/agent.js` | `fetchStatus` / `fetchCapabilities` | `GET /agent/status`、`GET /agent/capabilities` |
-| `api/agent.js` | `createTask` / `fetchTasks` / `fetchTaskDetail` / `deleteTask` | `POST /agent/tasks`、`GET /agent/tasks`、`GET /agent/tasks/{id}`、`DELETE /agent/tasks/{id}` |
-| `api/agent.js` | `resumeTask` | `POST /agent/tasks/{id}/resume`（approve / edit / reject） |
-| `api/agent.js` | `openTaskStream` | `GET /agent/tasks/{id}/stream`（SSE，`fetch` + `Authorization` 请求头） |
-| `api/report.js` | `fetchList` / `fetchDetail` / `remove` | `GET /reports/list`、`GET /reports/{id}`、`DELETE /reports/{id}` |
-| `api/report.js` | `exportRaw` / `buildExportUrl` | `GET /reports/export/{id}?format=md\|html` |
-| `api/admin.js` | `fetchStatus` / `fetchConfig` / `updateConfig` | `GET /admin/status`、`GET /admin/config`、`POST /admin/config` |
-| `api/admin.js` | `fetchLogs` / `fetchLlmModels` / `fetchBailianQuota` | `GET /admin/logs?limit=100`、`GET /admin/llm/models?provider=aliyun\|amd\|ollama\|longcat\|coarena`、`GET /admin/bailian/quota` |
-| `api/admin.js` | `testDatabase` / `testLlm` | `POST /admin/test/db`、`POST /admin/test/llm` |
-| `api/admin.js` | `fetchUsersRaw` / `changeRoleRaw` / `removeUserRaw` | `GET /admin/users`、`PUT /admin/users/{id}/role`、`DELETE /admin/users/{id}` |
-| `api/vision.js` | `analyze` / `fetchHistory` / `deleteHistory` / `fetchImageRaw` | `POST /vision/analyze`、`GET /vision/history`、`DELETE /vision/history/{id}`、`GET /vision/image/{id}` |
-| `api/vision.js` | `textToSpeechRaw` / `transcribe` | `POST /vision/audio/speech`、`POST /vision/audio/transcriptions` |
-
-**两套流式通道**：
-
-- Agent 进度用 `fetch + ReadableStream`（`api/agent.js#openTaskStream`，`Authorization` 请求头）：不采用 `EventSource` 是因为它无法携带自定义请求头，而 token 放查询参数会落进 Nginx access log；
-- RAG 问答同样用 `fetch + ReadableStream`（`api/http.js#postStream`），因为问答需要 POST 提交 query / top_k。
-
----
-
-## 6. 环境要求
-
-| 组件     | 要求 |
-| -------- | ---- |
-| Node.js  | **18+**（推荐 20 LTS） |
-| npm      | 9+（随 Node 附带） |
-| 后端服务 | `fire_agent_back` 运行于 `http://localhost:8000` |
-| 浏览器   | Chrome / Edge 现代浏览器（语音能力需安全上下文） |
-
----
-
-## 7. 快速启动
-
-### 7.1 启动后端（前置条件）
+## 快速开始
 
 ```bash
-cd fire_agent_back
-conda activate fire_agent_back          # 或你的 Python 环境
-uvicorn app.main:app --reload --port 8000
+# 前置：Node 20+；后端已在 127.0.0.1:8000 运行（见后端仓库 README）
+npm install
+
+npm run dev        # http://localhost:5173（/api 代理到 localhost:8000）
+npm run build      # 产物 dist/（base './'，可静态托管）
+npm run preview    # 本地预览构建产物
+
+npm run lint       # oxlint(correctness) + eslint 全量检查
 ```
 
-后端详细启动步骤见后端仓库 README：https://gitee.com/WJLGraph/Fire_agent_back
+内置账号由后端种子管理员提供（`admin`，口令见后端 `ADMIN_INIT_PASSWORD` 配置说明）。全站 API 地址统一相对路径 `/api`（`utils/config.js`：`VITE_API_BASE || '/api'`），开发靠 Vite 代理、生产靠 Nginx 反代，仅前后端分离跨域名时才改 `.env.production`；`.env*` 不在文档展示。
 
-后端 `.env` 见后端仓库 `.env.example`：`ENV`（development | production）、`JWT_SECRET`（示例留空，用 `python -c "import secrets;print(secrets.token_urlsafe(48))"` 生成）、`ADMIN_INIT_PASSWORD`（留空）、`CORS_ORIGINS`（JSON 数组）。
+## 路由与权限
 
-### 7.2 启动前端
-
-```bash
-cd fire_agent_front
-npm install          # 首次安装依赖
-npm run dev          # 启动开发服务器
+```mermaid
+flowchart TB
+    NAV["导航触发"] --> VT{"/welcome ↔ /welcome 子页?<br/>(beforeResolve)"}
+    VT -->|"是且支持 ViewTransition<br/>且动效未被关闭"| VT2["startViewTransition<br/>旧页淡出上移 + 新页 clip-path 展开<br/>PAGE_ORDER 定方向 + 页码横幅"]
+    VT -->|"否"| GUARD["beforeEach 守卫"]
+    VT2 --> GUARD
+    GUARD --> PUB{"meta.public?<br/>(/welcome* /login)"}
+    PUB -->|"是"| NEXT["放行"]
+    PUB -->|"否"| LOGIN{"auth.isLoggedIn?"}
+    LOGIN -->|"无 token 或状态不可读"| REDIR["跳 /login?redirect=原路径"]
+    LOGIN -->|"已登录"| ADMIN{"requiresAdmin<br/>且 role≠admin?"}
+    ADMIN -->|"是"| WARN["提示后回 /dashboard"]
+    ADMIN -->|"否"| NEXT
 ```
 
-启动成功后访问：**http://localhost:5173**
+- 全部页面组件懒加载 `import()`，配合 Vite 自动分包。
+- `/welcome` 五页间转场由 `router.beforeResolve` 驱动（`PAGE_ORDER` 序号定前进/后退方向，`qt.css` 消费 `html[data-vt-dir]`）；点击带 `data-no-vt` 的元素（Hero CTA 等）在 `pointerdown` 捕获阶段打标记跳过转场。
 
-- 默认管理员账号：`admin / 123456`（由后端首次启动时种子创建）
-- 未登录会自动跳转到 `/login`
-- 前端环境变量见 `.env.example`：`VITE_TIANDITU_KEY`（天地图 Key）、`VITE_AMAP_KEY`（高德 Key）
+## 网络层与认证（http.js）
 
-### 7.3 代理配置说明
+[src/api/http.js](src/api/http.js) 是**全站唯一网络出口**。Agent 与 RAG 的 SSE 也走 fetch reader（`postStream` / `openTaskStream`），鉴权统一在 `Authorization` 头——**JWT 不进 URL，不落 Nginx 访问日志**。
 
-开发环境由 Vite 代理解决跨域（`vite.config.js`）：
+```mermaid
+sequenceDiagram
+    participant C as 调用方(api/* 模块)
+    participant H as authFetch
+    participant B as 后端
+    participant A as auth store
 
-```js
-server: {
-  proxy: {
-    '/api': {
-      target: 'http://localhost:8000',
-      changeOrigin: true,
-    },
-    '/tianditu': {
-      target: 'http://t0.tianditu.com',
-      changeOrigin: true,
-      rewrite: p => p.replace(/^\/tianditu/, ''),
-      configure: proxy => {
-        proxy.on('proxyReq', req => delete req.getHeaders().referer)   // 剔除 referer，规避天地图 403
-      },
-    },
-  },
-}
+    C->>H: get/post/put/del/*Raw/postStream
+    H->>H: Headers 注入 Bearer token
+    H->>B: fetch(url)
+    alt 401（token 失效）
+        B-->>H: 401
+        H->>A: logout()（清单例流状态）
+        H->>H: 跳 /login?redirect=当前页
+        H-->>C: throw 登录已过期
+    else 正常响应
+        B-->>H: 200 + 可能有 X-Token-Refresh
+        H->>H: consumeRefreshedToken：<br/>距上次「真实活动」≤10min 才收下续期票
+        H->>A: setToken(新 token) 静默落盘
+        H-->>C: Response / 信封 {code,message,data}
+    end
 ```
 
-若后端不在 8000 端口，修改 `/api` 的 `target` 后重启 `npm run dev`。
+关键实现点：
 
-### 7.4 账号与权限
+| 机制 | 细节 |
+| --- | --- |
+| 真实活动判定 | 只有 `pointerdown/keydown/wheel/visibilitychange` 四类事件刷新 `lastActivityAt`；页面里 10s 级定时轮询**不算**——否则挂后台的标签页靠轮询把「15h 空闲过期」变成永不过期。距上次真实活动 >10 分钟（`IDLE_RENEW_LIMIT_MS`）就不再吸收续期票，让会话自然过期 |
+| 信封契约 | `parseJson`：`res.ok` 且 `code===200` 才返回；否则抛 `detail/message`。需要判 HTTP 状态码（404/403）或拿二进制的调用用 `*Raw` 变体自行处理 |
+| 查询串 | `buildQuery` 跳过 `undefined/null/空串`；`withQuery` 拼接 |
+| 上传进度 | fetch 不暴露上传进度 → `postFormWithProgress` 用 XHR：`onProgress(loaded,total)` 回调 + 同套 401/续期处理（知识库文档大文件上传用） |
+| 401 兜底 | 走 `logout()`（仅清本地）而非 `logoutRemote()`——那时 token 已失效，不应再打后端 |
 
-| 账号     | 角色  | 可访问页面 |
-| -------- | ----- | ---------- |
-| admin    | admin | 全部 8 页（含系统管理） |
-| 注册账号 | user  | 除系统管理外的 7 页 |
+## Agent 协作中心（SSE 流式 + HITL 审批）
+
+![多Agent写作](README.assets/31多Agent写作.gif)
+
+最复杂页面：`views/agent-center/index.vue` + 7 个子组件，状态核心是 `useTaskStream`（SSE 订阅）+ `useAgentStreamState`（**模块级单例**，跨路由存活）。后端八节点流水线的每一步通过 SSE 帧实时投喂给前端：
+
+```mermaid
+flowchart TB
+    CREATE["POST /agent/tasks<br/>(api/agent.js createTask)"] --> SUB["GET /agent/tasks/{id}/stream<br/>(openTaskStream: fetch + Accept: text/event-stream<br/>不用 EventSource——无法带自定义头)"]
+    SUB --> LOOP["fetch reader 循环<br/>buf.split('\\n\\n') 切帧<br/>找 data: 行 JSON.parse<br/>跳过 ': ping' 心跳帧"]
+    LOOP --> DISP{"payload.type 分发(handleEvent)"}
+
+    DISP -->|"step"| S1["mergeStep 按 step 名 upsert<br/>时间线节点 running 转圈 / 完成推进<br/>generate_report running → 预点亮打字壳"]
+    DISP -->|"report_think"| S2["pushThink 入非响应式缓冲"]
+    DISP -->|"report_delta"| S3["pushDelta 入非响应式缓冲"]
+    DISP -->|"think_reset"| S4["丢弃缓冲残余 + truncateLiveThink<br/>用服务端截断版替换该轮思考"]
+    DISP -->|"report_snapshot"| S5["订阅首帧补齐：切页/断线期间<br/>已产出的正文与思考（本地更全则不动）"]
+    DISP -->|"approval"| S6["用审批草稿替换流式缓冲<br/>弹 ApprovalPanel · 关闭本连接"]
+    DISP -->|"report"| S7["终态全量覆盖 + 落库思考按轮次合并<br/>入历史 · 关连接 · 释放审批锁"]
+    DISP -->|"error"| S8["报错 · 关连接 · syncHistoryFromApi"]
+
+    S2 & S3 --> FLUSH["180ms 定时批量 flush 响应式写入<br/>(FLUSH_MS：逐帧写响应式大字符串会触发<br/>computed 链 O(n²) 重算，长任务整页冻结)"]
+    S6 --> ACT["approve / edit / reject<br/>POST /tasks/{id}/resume<br/>提交后 approving 锁 + approvalHandled 标记<br/>吞掉迟到/重放的 approval 帧"]
+    ACT --> SUB2["resume 后重新 subscribeSse<br/>同一任务不清缓冲，续跑增量接续上屏"]
+    SUB2 --> LOOP
+```
+
+**三条可靠性设计**（都是真实用户反馈驱动）：
+
+1. **切页不丢进度**：流式缓冲（报告正文/思考轮次/轮次号）存模块级单例而非组件 ref——报告生成耗时数分钟，切走再回来缓冲还在；任务 ID 有 localStorage 持久化，返回后重新订阅 SSE，`report_snapshot` 首帧补齐离开期间的增量。
+2. **性能护城河**：`report_delta/think` 每秒可达数十帧，先入**非响应式**缓冲，180ms 批量 flush 一次响应式写入，避免逐帧 O(n) 重算叠加成 O(n²) 主线程长任务。
+3. **思考流按任务累积全部轮次**：评审退回/驳回重写时 `streamThinkRounds` 追加新轮（第 2 轮起带小标题），终态回填用 `mergeThinkRounds` 前后缀对齐合并（`utils/thinkText.js`），同一段不会出现两遍。
+
+审批三动作与后端语义一致：**approve** 通过定稿 / **edit** 编辑内容直接定稿 / **reject** 带反馈重写（前端回到生成态）。审批帧丢失时另有兜底：SSE 断开 → `loadTaskDetailFallback` 拉任务详情，`awaiting_approval` 照样能渲染审批卡。
+
+## 知识库 RAG 问答
+
+![RAG知识库](README.assets/21RAG知识库.gif)
+
+`useKbQa` 同样是**模块级单例**：fetch 流在模块作用域里继续跑，组件卸载只断视图；回到页面时同一段响应式状态重新挂载——流式进行中继续打字，已完成的直接回显。
+
+```mermaid
+stateDiagram-v2
+    [*] --> 检索中: askStream(q, top_k=5) POST /rag/ask/stream
+    检索中 --> 推理中: meta 帧(检索元信息先行渲染)
+    推理中 --> 深度思考中: think 帧(qwen3/DeepSeek <think> 段)
+    深度思考中 --> 生成回答中: delta 帧(回答打字机)
+    生成回答中 --> done: done 帧(完整结果=引用/模型/耗时)
+    生成回答中 --> failed: error 帧 / 网络断
+    failed --> 生成回答中: 回退非流式 POST /rag/ask 兜底
+    done --> [*]
+    failed --> [*]
+    检索中 --> cancelled: 用户终止(AbortController)
+    cancelled --> [*]
+```
+
+- **任务进程**：每次提问登记进 `kbTasks`（≤30 条，reactive 包装保证阶段变更触发徽标/抽屉重算），阶段实时推进；旧流未结束又发新问时，旧流以 `qaSeq` 序号判 stale、静默让出状态所有权（服务端照常跑完入档）。
+- **僵尸看门狗**：5s 一跳的定时器把运行超 10 分钟（`WATCHDOG_MS`）的 running 任务强判超时并 abort——正常链路远小于此，防服务端极端挂死导致「进行中」永久滞留。
+- **登出清理**：`resetKbQaState()` 令所有在途流 stale + abort + 清空全部缓冲，防换账号后回显上一账号问答。
+
+## 作战大屏与地图
+
+![热力图效果](README.assets/04热力图效果.png)
+
+**大屏**（`views/dashboard/`）：统计带走 `GET /dashboard/summary`，数字用 `useCountUp`（数值 ref → gsap 补间 proxy → `fmtStat` 渲染）三段式，异常字段兜底 0/常量；火情识别（`VisionRail`）上传图片 → 结论卡 + 历史；预警列表（`FireWarningBar`）联动地图定位；TTS 播报返回音频二进制直接播放。
+
+![火情识别](README.assets/09火情识别.gif)
+![预警信息](README.assets/13预警信息.png)
+
+**Map2D**（OpenLayers）工具箱一览：
+
+| 能力 | 演示 | 说明 |
+| --- | --- | --- |
+| 五级火点分级渲染 | ![历史火点等级](README.assets/00-1历史火点等级.gif) | `setPointStyle.js` 按 `riskLevel.js` 口径取色 |
+| 热力图 | ![热力图](README.assets/04热力图效果.png) | webgl-heatmap 叠加层 |
+| 测量距离/面积 | ![测量距离](README.assets/05测量距离.png) | turf 空间计算 |
+| 画笔工具 | ![画笔](README.assets/06画笔工具.png) | `draw.js` 交互绘制 |
+| 图层管理 / 筛选 | ![图层](README.assets/07图层管理.png) ![筛选](README.assets/10筛选特定火点.png) | 多源图层开关 + 属性筛选 |
+| 定位云南 / 火点详情 | ![定位](README.assets/08定位到云南那.gif) ![详情](README.assets/11火点详情.png) | `cityCenter.js` 16 州市中心坐标 |
+| 截图下载 | ![下载地图](README.assets/09下载地图.png) | canvas 导出 + FileSaver |
+| 2D/3D 切换 | ![切换](README.assets/14切换.png) | Map3D 为 Three.js 地形（高程法线贴图 + 边界立体墙 + 相机飞行） |
+
+**天气/时间组件**（数据来自后端 MCP 高德天气链路）：![天气组件](README.assets/02天气组件.png) ![时间组件](README.assets/03时间组件.png)
+
+## 智能查询
+
+![智能查询](README.assets/11智能查询.gif)
+
+输入自然语言 → `POST /query/ask` 一次拿回「解析说明 + 数据行 + 解读文本」→ `QueryParsePanel`（解析）+ `QueryResultPanel`（表格）+ EChart（自动建议图表）+ `QueryResultMap`（地图高亮定位）四区联动；`QueryHistoryRail` 复用历史（同用户同文本直接回显不发新请求）。
+
+![时空查询](README.assets/13时空查询.png)
+
+## 专题图表
+
+四页 ECharts（`views/chart/` + `useRiskAnalytics` 数据加工），数据源为本地资产（`Yunnan_fire.json`、`predict_2025_2026_*.json`、GTWR CSV）与后端查询；`ChartFullscreenDialog` 全屏放大。
+
+| 图表 | 演示 |
+| --- | --- |
+| 历史火险等级 | ![历史火点等级](README.assets/00-1历史火点等级.gif) |
+| 历史火点频次 | ![历史火点频次](README.assets/00-2历史火点频次.gif) |
+| 预测火险等级 | ![预测等级](README.assets/00-3预测等级.gif) |
+| 预测火点占比 + 详情 | ![预测占比](README.assets/00-4预测火点占比+详情.gif) |
+| 预测区域火险可视化 | ![预测区域](README.assets/00-5预测区域火险可视化.gif) |
+| 图表放大 | ![图表放大](README.assets/12图表放大.png) |
+
+## 报告中心
+
+![报告中心](README.assets/41报告中心.gif)
+
+分页列表 + report_type 筛选 → 详情（`utils/markdown.js` 手写 tokenizer 高亮渲染）→ 导出 md/html（blob 下载）→ 删除（确认 + 动画移除）；详情 404 用 `fetchDetailRaw` 判定而非信封码。
+
+![删除报告](README.assets/42删除报告（修正）.png)
+
+## 系统管理
+
+![系统管理](README.assets/51系统管理.gif)
+
+11 个子视图：总览体检（DB/LLM 状态）、模型管理（aliyun/amd/ollama/longcat/coarena 五子页 + 熔断器视图 + 模型目录 + 百炼配额）、Agent、数据源连接测试、日志（脱敏后）、用户管理（角色修改/删除，不可自删）。配置保存 `POST /admin/config`，密钥回显为脱敏值。
+
+## 登录与注册
+
+![注册登录](README.assets/61注册登录.gif)
+
+双 tab 表单；成功 `await router.push(redirect)` 失败降级 `/dashboard`；提交重入保护防连点。
+
+## 五级火险口径（全站唯一事实源）
+
+[src/utils/riskLevel.js](src/utils/riskLevel.js) 是全站唯一等级事实源——canvas 读不到 CSS 变量，故颜色为静态值，与 `theme-v2.css` 的 `--fs-risk-1..5` 严格一致（改动需双向同步）：
+
+```mermaid
+flowchart LR
+    subgraph 输入字段
+        A["Final_Fire_Index<br/>每 20 一档"]
+        B["Risk_Score<br/>每 0.2 一档"]
+        C["FRP<br/>每 20 一档"]
+        D["置信度兜底<br/>low→2 / nominal→3 / high→5"]
+    end
+    A & B & C & D --> L["Level 1-5"]
+    L --> C1["1 正常 #6e9a87 松绿"]
+    L --> C2["2 注意 #a8a85a 橄榄"]
+    L --> C3["3 警告 #c99a3e 赭黄"]
+    L --> C4["4 高度 #d2663a 火烬"]
+    L --> C5["5 极度 #a8352e 氧化红"]
+```
+
+每级含 `label/desc/measure`（处置建议）与 `SUMMARY_MAP` 全省摘要文案，供地图点样式、热力、图表、预警列表、报告引用统一消费。
+
+## 公开介绍站（/welcome）
+
+- 五页共享 `PubPage / PubHeader / PubFooter / PubPager` 壳；`usePubMotion` 集中集成 Lenis + GSAP ScrollTrigger（scrub 线条绘制、管线逐段点亮、遮罩揭示），卸载 `ctx.revert()` 清理。
+- **数据口径冻结**：16 州市、5411 历史火点、6 协作智能体、七环节流水线、六模块；技术栈口径来自 package.json / requirements.txt。
+- **WebGL 契约**（HeroGL / TerrainGL / AgentNetGL / FlowField 四组件共同遵守）：
+
+```mermaid
+stateDiagram-v2
+    [*] --> 惰性: 组件挂载
+    惰性 --> 初始化: IntersectionObserver 进入视口<br/>动态 import('three')
+    初始化 --> 渲染中: DPR≤1.5 · requestAnimationFrame
+    渲染中 --> 暂停: 离开视口 / document.hidden
+    暂停 --> 渲染中: 重新可见
+    渲染中 --> 销毁: 组件卸载
+    销毁 --> [*]: dispose 几何/材质 + loseContext 释放
+    惰性 --> 静态回退: 无 WebGL / reduced-motion<br/>静态 SVG 占位
+```
+
+- Hero 单一常驻左栏内容组（文字永不淡出换位），滚动仅驱动 WebGL 相机/热场与 ≤10px 视差；六模块功能入口一律导向 `/login`，公开页不出现内部权限内容。
+
+## 主题与动效纪律
+
+- **令牌体系**：`theme-v2.css` 定义全部 `--fs-*` 令牌（色彩/字号/圆角/阴影/火险五级色），`data-theme` 切亮暗；组件只消费令牌不自定色值；`themeTokens.js` 运行时读取供 canvas/WebGL 用色。
+- **动效三态**：`useMotionPreference`（auto 随系统 / on / off）是所有动效闸门；reduced-motion 全静态。
+- **GSAP 纪律**：禁 `autoAlpha`、`from()/fromTo()`（用 `set + to`）、`overwrite`；只动 transform/opacity/filter；时长 160/300/600ms 三档。
+- **数字滚轮**：内部只存数字，gsap 补间普通 proxy 对象，渲染层 `fmtStat(n, fallback)` 格式化——禁止把格式化字符串写回数值源。
+
+## 部署
+
+```mermaid
+flowchart LR
+    U["浏览器"] --> N["Nginx :8080<br/>fire-agent-frontend 容器"]
+    N -->|"静态 dist/ (base './')<br/>gzip · SPA try_files 回退"| U
+    N -->|"/api 反代 backend:8000<br/>proxy_buffering off (SSE 必须关缓冲)<br/>读超时 1800s"| B["后端 FastAPI"]
+    N -->|"/tianditu 反代天地图<br/>剔除 Referer 防 403 · 缓存 1h"| T["天地图瓦片"]
+```
+
+- **容器**（推荐，配合后端 compose）：`Dockerfile` 多阶段——node:20-alpine 构建 → nginx:alpine 托管；内置 healthcheck；compose 中服务名 `fire-agent-frontend`，宿主端口 8080（仅 127.0.0.1 暴露）。
+- **纯静态托管**：`npm run build` 后 `dist/` 可部署任意静态服务器，但需自行配置 `/api` 反代并**关闭缓冲**（SSE 依赖）。
+
+## 相关文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [整体实现.md](整体实现.md) | 前端逐模块逐函数实现拆解（网络层/流式/地图/动效全套图） |
+| [docs/design/frontend-refactor-plan.md](docs/design/frontend-refactor-plan.md) | 前端工程化重构方案 |
+| [docs/安全加固方案.md](docs/安全加固方案.md) | 前后端安全措施现状 |
+| [docs/毕业论文（主册）](docs/基于多智能体协同的森林火险智能分析与预警平台设计与实现_毕业论文.md) · [前端分册](docs/焰哨森林火险智能分析平台_毕业论文_前端分册.md) | 论文 |
+| [后端仓库 README](../fire_agent_back/README.md) | API 与智能体编排 |
+| [后端整体实现](../fire_agent_back/整体实现.md) | 全链路图文版 |
 
 ---
 
-## 8. 构建与部署
-
-```bash
-npm run build        # 生产构建，输出 dist/
-npm run preview      # 本地预览构建产物
-npm run lint         # oxlint + eslint 双检查
-```
-
-`vite.config.js` 中 `base: './'`，构建产物可直接放在任意子路径。`dist/` 已被 `.gitignore` 忽略、不随 git 同步，宝塔等服务器部署需在服务器上的前端目录重新构建。Nginx 部署示例：
-
-```nginx
-server {
-    listen 80;
-    root /path/to/fire_agent_front/dist;
-    index index.html;
-
-    location / {
-        try_files $uri $uri/ /index.html;   # SPA 路由回退
-    }
-
-    location /api {
-        proxy_pass http://localhost:8000;
-        proxy_set_header Host $host;
-        proxy_buffering off;                # SSE 流式不缓冲
-        proxy_read_timeout 3600s;
-    }
-}
-```
-
-> SSE（`/agent/tasks/{id}/stream`、`/rag/ask/stream`）要求关闭代理缓冲，否则进度会一次性到达。
-
----
-
-## 9. 常见问题
-
-| 问题 | 解决方案 |
-| ---- | -------- |
-| 页面空白 / 数据不显示 | 确认后端已启动（http://localhost:8000/health 返回 ok）；查看浏览器控制台；Ctrl+Shift+R 强刷 |
-| 语音输入无反应 | 确认麦克风权限已授予；使用 Chrome / Edge 且页面经 `localhost` 或 HTTPS 访问（`getUserMedia` 需安全上下文） |
-| 语音播报失败 | 后端需配置百炼 `LLM_API_KEY`（TTS 主路走百炼，失败自动兜底 AMD OmniVoice）；查看后端 TTS 报错 |
-| 登录后跳回登录页 | 检查后端 `JWT_SECRET`（生产要求显式 `ENV=production` 且 `JWT_SECRET` ≥32 字节随机值，空 / 弱 / 公开占位值会启动失败）；清除 `localStorage`（`fire_agent_token` / `fire_agent_user`）后重新登录 |
-| 地图底图不显示 | 天地图 Key 失效则更换 `VITE_TIANDITU_KEY`；开发环境下确认 `/tianditu` 代理生效（已剔除 referer） |
-| 界面风格突变 / 旧版样式 | 检查 `localStorage.fire_agent_theme_v2` 是否为 `off`；置为 `on` 或删除后刷新即恢复 v2 视觉 |
-| 端口被占用 | `npm run dev -- --port 5174`，同时修改后端 `CORS_ORIGINS` |
-| npm install 缓慢 | `npm config set registry https://registry.npmmirror.com` |
-| 上传 PDF 无文本 | 后端四层提取（pdfplumber → pypdf → PyMuPDF → OCR）可能全部失败，查看后端日志与 `OCR_PROVIDER` 配置 |
-
----
-
-## 10. 版本记录
-
-### v1.0.1 后续迭代（当前代码状态）
-
-**工程结构重构**
-
-- `api/` 数据层统一：新增 `api/http.js` 内核（`authFetch` / `parseJson` / `get·post·put·del` / `postFormWithProgress` / `postStream`），`utils/authFetch.js` 内联后删除；新增 `api/auth.js`、`api/dashboard.js`、`api/query.js`、`api/rag.js`、`api/agent.js`、`api/report.js`、`api/admin.js`、`api/vision.js`
-- `components/` 分层：`base/`（AppIcon / AppBadge / AppEmpty / AppIconButton / AppPanel / AppSectionTitle / AppSegmentedControl）、`common/`（HistoryPanel / MarkdownView / SpeakButton / VoiceInputButton）、`chart/`、`map/`
-- 地图组件迁移：`components/map.vue` → `components/map/Map2D.vue`，`components/Map3D.vue` → `components/map/Map3D.vue`
-- `views/` 子组件化：大屏 8 个、智能查询 5 个、知识库 6 个、Agent 中心 6 个、报告中心 2 个、系统管理 10 个；重构后无单文件超过 800 行
-- `composables/` 抽取：`useTaskStream`（SSE）、`useRiskAnalytics`（火险评分 / 预测 GeoJSON）、`useRequest`、`useResizeObserver`、`useCountUp`、`useThemeTokens`
-- 导航外置：`router/navItems.js`（adminOnly 过滤 + 内联 SVG 图标）
-
-**视觉体系 v2 / v0**
-
-- 新增 `src/style/theme-v2.css`：页头、卡片、按钮、表格、发丝线、方角徽标、sunken 底；`html.theme-v2` 生效，`localStorage.fire_agent_theme_v2 = 'off'` 可回退旧视觉
-- 侧栏 48px → 72px（图标 + 11px 文字），Emoji / 字符按钮改为 20px 线性 SVG，去掉金属渐变 / 发光 / 弹跳，激活态仅保留 2px 实色条
-- 系统管理、Agent 中心、知识库、报告中心、个人中心按 v0 原型重做外壳与卡片体系
-
-**功能增量**
-
-- 知识库：文档全文 `GET /rag/documents/{id}/content`、PDF 原件内嵌预览与下载 `GET /rag/documents/{id}/file`、上传字节进度条
-- 列表体验：智能查询历史 / 问答历史 / 报告列表分页与单行紧凑布局
-- 系统管理：五提供商区块（阿里百炼 / AMD / LongCat / Ollama / coarena）、AMD 四类能力模型一键切换（大语言 / 视觉 / 语音合成 / 文档识别）、链路标注
-
-**安全加固**
-
-- SSE 与鉴权：Agent 进度改 `fetch` + `Authorization` 头（`openTaskStream`），token 不进查询参数；JWT 改 15 小时滑动会话（`X-Token-Refresh`），连续 15 小时无操作才需重登
-- 上传校验：后端对上传文件做大小 + 扩展名 + magic bytes 三重校验
-- 密钥与日志：`JWT_SECRET` 启动自检（生产拒绝空 / <32 字节 / 仓库公开占位值），日志与错误信息对 key / token 脱敏
-- 前端：管理端外链 `:href` 仅放行 https 协议（防 `javascript:`）；大屏取数改走 `authFetch`（修复 401 后恒显示"本地降级数据"）
-- 生产环境（`ENV=production`）关闭 `/docs`、`/redoc`
-
-**交互加固与可访问性收口（2026-11-13）**
-
-- 智能查询：解析结果为空时不再抛空指针误报网络错误；路由守卫对不可判定的鉴权异常 fail-closed（拒绝放行）
-- Agent 中心：`Ctrl+Enter` 快捷键与语音回调接入提交 / 重试防重锁（此前可绕过按钮 `disabled` 重复提交）；审批轮询加卸载守卫
-- 删除 / 清空历史统一二次确认并反馈失败；报告 / 日志 / 文档列表接入请求序号，过期响应不再覆盖新结果
-- Map3D 在隐藏或标签页不可见时停帧；Map2D 卸载时销毁实例与图层资源；地图工具条改原生 `button` + `menu` 语义（方向键 / Esc / 焦点归还）
-- 流式报告与 RAG 回答暴露 `aria-busy` 与阶段播报，逐字输出不打断读屏
-
-**coarena 免费名单实测与提示窗全覆盖（2026-11-17）**
-
-- 模型接入提供商 seg 固定顺序：AMD GPU Cloud → coarena → LongCat → 本地 Ollama → 阿里云（百炼）
-- coarena 额度标注去误导：目录标价全 0 不再显示「标价免费」，未配 Key 显「未实测 / 免费名单未实测」；配 Key 后按 1-token 实测 + 官方 402 文案解析，头部徽章「N 个今日免费 · 实测于 <时间戳>」并新增带时间戳的「实测免费名单」标签（GPT-6 Luna / Gemini 3.8 Flash / DeepSeek V4.1 Flash 1017）
-- 按钮提示窗（toast）全覆盖：智能查询 / 知识库 / Agent 中心所有动作均「点击即进行中提示 + 结果提示」（执行查询、历史回显与删除、CSV 导出、问答提交与完成、任务创建 / 删除 / 刷新、任务进程手动刷新等）；修复 `ui-polish.css` 覆盖 `.el-message` `position:fixed` 导致所有提示窗被顶出视口的根因
-- 大屏 3D 地图区域定位联动：`Map3D.focusCity()` 相机 1.2s 飞向目标州市 + 目标面片持续抬升 + 其余州市数据柱隐藏；dock「全省」按钮改为 2D/3D 双模式常驻，一键复原（相机 / 抬升 / 数据柱）
-
-### v1.0.1
-
-- **Agent 协作中心**：v1.0.1 当时用 `EventSource` 消费 SSE 节点级进度（断线降级拉任务详情；后续安全加固已改为 `fetch` + `Authorization` 头订阅）；HITL 审批卡点（报告草稿暂停 → 通过 / 编辑 / 驳回 → resume 后定稿落报告中心）；任务历史后端持久化 + 完整回放；`report_delta` 流式报告渲染；系统能力面板
-- **首页 3D 地图**：Three.js 数字孪生——州市面片挤出 + 侧面扫光 shader + 贝塞尔飞线 + 旋转光环 + 上升光柱 + CSS2D 标签；火点屏幕空间聚类柱（40px 贪心聚类镜像 2D OL Cluster，滚轮 120ms 防抖重建，0 火点州市保留基柱 16 区域全覆盖）；ExtrudeGeometry 实心基座垫块填死边界裂缝；明暗双主题；入场俯冲 2.2s、悬停抬升、`city-click`
-- **明暗主题系统**：`stores/theme.js` + `style/gis-theme.css` token + `utils/themeTokens.js` 全页面自动适配
-- **全链路语音**：`utils/speech.js`（Web Audio PCM→WAV ASR + TTS 播报）接入大屏 AI 识别 / 智能查询 / 知识库 / Agent 中心 / 报告中心
-- **报告中心**：类型筛选 + 类型徽标、模型名徽标（`llm_model` 优先，回退供应商名）、用户自删 / 管理员软删
-- **知识库**：`/rag/ask/stream` 流式问答 + 非流式兜底
-- **智能查询**：查询历史后端持久化（同文本去重）
-- **系统管理**：AMD `tokenfactory` 实时模型目录、百炼免费额度目录（5 类）+ 配额快照、配置保存写 .env 热生效、API Key 脱敏、系统日志 30s 轮询
-- **个人中心**：新增 `/profile`（侧栏头像入口，改邮箱 / 改密码）
-- 配套后端同版本升级：SSE 流式编排、HITL interrupt/resume、Rerank 精排、MCP 天气工具、PostgresStore 记忆、Langfuse 可观测、golden set 评估回归、Docker 交付
-
-### v1.0.0
-
-初版功能：登录注册 / 2D 作战大屏 / 智能查询 / 知识库 RAG / Agent 协作中心基础版 / 报告中心 / 系统管理基础版。
-
----
-
-*开发者：wjl（19136220923@163.com） · 前端源码：https://gitee.com/WJLGraph/Fire_agent_front · 后端源码：https://gitee.com/WJLGraph/Fire_agent_back*
+**许可**：仅限学习与课程设计使用。

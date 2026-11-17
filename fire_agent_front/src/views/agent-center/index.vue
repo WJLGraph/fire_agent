@@ -291,12 +291,15 @@ const clearCurrentTask = () => {
 }
 
 // ====== 7 步流水线定义（P1：+质量评审 + 人工审核；skipped/failed 由后端步骤状态驱动） ======
+// 顺序对齐真实图：parse_task →（query_data ∥ retrieve_knowledge 并行取数）→ join 汇聚
+//   → analyze_gis → generate_report → review_report → approval。
+// fanout=true 标两条并行取数分支；afterJoin=true 标 GIS 在分支汇聚后执行（见 AgentPipeline 并行徽标）。
 // 第 7 步为 HITL 审批闸口（approval 步骤行）：等待审批时显示「待审核」，定稿后显示已完成
 const pipelineSteps = [
   { key: 'parse_task', label: '拆解任务', agent: 'Orchestrator', icon: '→' },
-  { key: 'query_data', label: '查询数据', agent: 'DataAgent', icon: '→' },
-  { key: 'analyze_gis', label: '分析 GIS', agent: 'GisAgent', icon: '→' },
-  { key: 'retrieve_knowledge', label: '检索知识', agent: 'RagAgent', icon: '→' },
+  { key: 'query_data', label: '查询数据', agent: 'DataAgent', icon: '→', fanout: true },
+  { key: 'retrieve_knowledge', label: '检索知识', agent: 'RagAgent', icon: '→', fanout: true },
+  { key: 'analyze_gis', label: '分析 GIS', agent: 'GisAgent', icon: '→', afterJoin: true },
   { key: 'generate_report', label: '生成报告', agent: 'ReportAgent', icon: '→' },
   { key: 'review_report', label: '质量评审', agent: 'Reviewer', icon: '→' },
   { key: 'approval', label: '人工审核通过', agent: 'HITL', icon: '→' },

@@ -117,9 +117,9 @@ const toggleStream = () => {
       <div class="kb-ans__hd"><span class="kb-ans__t">Agent 图谱说明</span></div>
       <div class="aa__graph mono">
         <div><b>Orchestrator</b>（LangGraph 编排）→ 拆解任务（plan 驱动路由）→</div>
-        <div class="aa__indent">├─ <b>DataAgent</b>：查数据库（历史火点/预测双源）→ <b>GisAgent</b>：空间分析</div>
-        <div class="aa__indent">├─ <b>RagAgent</b>：知识库 RAG 检索（Adaptive + Rerank）</div>
-        <div class="aa__indent">└─ 汇合 → <b>ReportAgent</b>：生成报告 → <b>Reviewer</b>：质量评审（不通过退回重写，最多 2 轮）</div>
+        <div class="aa__indent">├─ <b>DataAgent</b>：查数据库（历史火点/预测双源）　┐ 并行取数</div>
+        <div class="aa__indent">├─ <b>RagAgent</b>：知识库 RAG 检索（Adaptive + Rerank）　┘</div>
+        <div class="aa__indent">└─ 汇聚(join) → <b>GisAgent</b>：空间分析 → <b>ReportAgent</b>：生成报告 → <b>Reviewer</b>：质量评审（不通过退回重写，最多 2 轮）</div>
         <div>→ 人工审批闸口（HITL，可配置）：通过 / 编辑 / 驳回 → 报告定稿归档</div>
       </div>
     </div>

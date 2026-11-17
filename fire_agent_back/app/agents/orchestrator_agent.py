@@ -1152,6 +1152,8 @@ def _make_nodes(db_session, user_id=None, is_admin=False, task_id=None, cancel_c
         if llm_available():
             prompt = f"""你是资深森林防火专家（ReportAgent），为森林防火指挥中心撰写正式分析报告。请根据以下多 Agent 协作产出的真实数据，撰写一份**详尽、专业、直击重点**的 Markdown 分析报告。
 
+（语言要求：内部思考过程请用中文书写，与报告语言保持一致。）
+
 用户需求：{query}
 
 ## DataAgent 查询结果（真实数据库数据）
@@ -1483,12 +1485,12 @@ def route_after_parse(state: AgentState) -> list[str]:
     return targets
 
 
-def route_after_join(state: AgentState) -> Literal["generate_report", "end"]:
-    """join 后按计划决定是否生成报告"""
+def route_after_join(state: AgentState) -> Literal["analyze_gis", "generate_report", "end"]:
+    """join 后按计划决定：报告路径先经 analyze_gis（无 GIS 计划时节点内部 no-op）再进报告，否则结束"""
     plan = (state.get("parsed_intent", {}) or {}).get("plan") or []
     types = {p.get("task_type") for p in plan}
     if "generate_report" in types:
-        return "generate_report"
+        return "analyze_gis"
     return "end"
 
 
@@ -1567,9 +1569,9 @@ def build_workflow_graph(nodes: list[Callable], checkpointer=None) -> "CompiledS
 
     图拓扑：
       parse_task →(条件fan-out)→ [query_data?, retrieve_knowledge?]
-      query_data → analyze_gis → join
-      retrieve_knowledge → join
-      join →(条件)→ generate_report | END
+      query_data → join
+      retrieve_knowledge → join           # 两分支等深直达 join（避免非对称 fan-in 重复触发）
+      join →(条件)→ analyze_gis → generate_report | END
       generate_report → review_report →(条件)→ generate_report(重写) / approval_gate / END
       approval_gate →(条件)→ generate_report(驳回重写) / END
     """
@@ -1595,13 +1597,20 @@ def build_workflow_graph(nodes: list[Callable], checkpointer=None) -> "CompiledS
         "query_data": "query_data",
         "retrieve_knowledge": "retrieve_knowledge",
     })
-    workflow.add_edge("query_data", "analyze_gis")       # 计划未含时 analyze_gis 内部 no-op 跳过
-    workflow.add_edge("analyze_gis", "join")
+    # 非对称 fan-in 会让 join 被两个不同 superstep 各触发一次，下游
+    # generate_report→review_report→approval_gate 整段重复执行，approval_gate
+    # 连续中断两次 → 用户须点两次「通过并定稿」（2026-11-17 用户反馈修复）。
+    # 修法：两条平行分支等深直达 join（query_data/retrieve_knowledge 同在 parse
+    # fan-out 的 SS 完成 → join 单次触发），GIS 分析后置为 join→analyze_gis→
+    # generate_report 串行链；节点均读写 state，重排不破坏数据依赖。
+    workflow.add_edge("query_data", "join")
     workflow.add_edge("retrieve_knowledge", "join")
     workflow.add_conditional_edges("join", route_after_join, {
+        "analyze_gis": "analyze_gis",
         "generate_report": "generate_report",
         "end": END,
     })
+    workflow.add_edge("analyze_gis", "generate_report")  # 计划未含 GIS 时节点内部 no-op 跳过
     workflow.add_edge("generate_report", "review_report")
     workflow.add_conditional_edges("review_report", route_after_review, {
         "generate_report": "generate_report",

@@ -1,468 +1,417 @@
-# FlameSentry · Smart Fire-Risk Early Warning & Multi-Agent Collaboration Platform — Frontend (fire_agent_front)
+# YanShao · Forest Fire-Risk Multi-Agent Analysis & Early-Warning Platform (Frontend)
 
-> **Current version**: v1.0.1 (including post-v1.0.1 iterations: frontend structure refactor / visual system v2 / 2D-3D map migration / knowledge-base original-file reading / security hardening & streaming reliability — see [10. Version History](#10-version-history))
-> This repository is the frontend of "FlameSentry — Smart Fire-Risk Early Warning & Multi-Agent Collaboration Platform" (deployed name: **焰哨多Agent与可视化平台**), built with **Vue 3 + Vite + OpenLayers + Three.js + ECharts + Element Plus**.
-> Backend: [fire_agent_back](https://gitee.com/WJLGraph/Fire_agent_back) (FastAPI + PostgreSQL/PostGIS + LangChain/LangGraph)
-> The full system design document is `整体实现.md` in the backend repository.
-> **Live demo**: https://wjl2004.ffuf.cn/ or https://8.156.67.47/login
-> **Demo account**: test / 123456
-> **GitHub**: https://github.com/wjl-cong/fire_agent (Stars welcome)
+> Version 1.0.1 · Updated 2026-11-17 · Written against the current codebase; per-module deep dive see [整体实现.md](整体实现.md) (Chinese)
+
+The YanShao frontend is an engineered **Vue 3 + Vite** SPA providing every visualization and interaction surface of the Yunnan forest fire-risk platform: **OpenLayers 2D operations map + Three.js 3D terrain**, natural-language intelligent query, RAG knowledge-base QA, **multi-agent collaboration (SSE streaming + HITL approval)**, a report center, system administration, and a **GSAP + WebGL public introduction site**. Every request flows through the single outlet `src/api/http.js` — the JWT travels only in headers, never in URLs.
+
+[![Vue](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs&logoColor=white)](https://vuejs.org/)
+[![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
+[![Element Plus](https://img.shields.io/badge/Element_Plus-2.9-409EFF)](https://element-plus.org/)
+[![OpenLayers](https://img.shields.io/badge/OpenLayers-10-1C3C55)](https://openlayers.org/)
+[![Three.js](https://img.shields.io/badge/Three.js-0.186-000000?logo=threedotjs&logoColor=white)](https://threejs.org/)
+[![ECharts](https://img.shields.io/badge/ECharts-5.6-AA344D?logo=apacheecharts&logoColor=white)](https://echarts.apache.org/)
+
+![Overall](README.assets/01总体效果.png)
 
 ---
 
 ## Table of Contents
 
-1. [Overview](#1-overview)
-2. [Tech Stack](#2-tech-stack)
-3. [Project Structure](#3-project-structure)
-4. [Page-by-Page Features](#4-page-by-page-features)
-5. [Frontend API Modules ↔ Backend Endpoints](#5-frontend-api-modules--backend-endpoints)
-6. [Requirements](#6-requirements)
-7. [Quick Start](#7-quick-start)
-8. [Build & Deployment](#8-build--deployment)
-9. [FAQ](#9-faq)
-10. [Version History](#10-version-history)
+- [Pages at a Glance](#pages-at-a-glance)
+- [Architecture](#architecture)
+- [Tech Stack](#tech-stack)
+- [Project Layout](#project-layout)
+- [Quick Start](#quick-start)
+- [Routing & Guards](#routing--guards)
+- [Network Layer & Auth (http.js)](#network-layer--auth-httpjs)
+- [Agent Center (SSE + HITL Approval)](#agent-center-sse--hitl-approval)
+- [RAG Knowledge Base QA](#rag-knowledge-base-qa)
+- [Operations Dashboard & Maps](#operations-dashboard--maps)
+- [Intelligent Query](#intelligent-query)
+- [Analytic Charts](#analytic-charts)
+- [Report Center](#report-center)
+- [Administration](#administration)
+- [Five-Level Fire-Risk Vocabulary (single source of truth)](#five-level-fire-risk-vocabulary-single-source-of-truth)
+- [Public Site (/welcome)](#public-site-welcome)
+- [Theme & Motion Discipline](#theme--motion-discipline)
+- [Deployment](#deployment)
+- [Related Documents](#related-documents)
 
 ---
 
-## 1. Overview
+## Pages at a Glance
 
-A front-end/back-end separated SPA with **8 page routes** covering the whole fire-risk workflow:
+| Route | Page | Capabilities (entry point) |
+| --- | --- | --- |
+| `/welcome` + features/workflow/technology/about | Public site (no login) | Hero WebGL scene, scroll storytelling, seven-stage pipeline lighting (`src/views/welcome/` + `usePubMotion`) |
+| `/login` | Sign in / Sign up | Dual tab, `?redirect=` return, re-entry guard (`views/login/index.vue` + `stores/auth.js`) |
+| `/dashboard` | Operations cockpit | Stat cards (16 cities / 5,411 historical fires / 6 agents / DB·model health), 2D/3D map switch, fire visual recognition, TTS broadcast, alert list (`views/dashboard/`, 9 sub-components) |
+| `/smart-query` | Intelligent query | NL → parse note + table + chart + map highlight + reusable history (`views/smart-query/`, 6 sub-components) |
+| `/knowledge-base` | RAG knowledge base | Upload & embedding status, retrieval test, SSE streamed QA with citation jumps and task-process drawer (`views/knowledge-base/`, 8 sub-components) |
+| `/agent-center` | Agent collaboration center | Task creation, 8-node step timeline, thought-stream panel, report delta rendering, HITL approval (3 actions), history replay (`views/agent-center/`, 8 sub-components) |
+| `/report-center` | Report center | List / detail / export md·html / delete (`views/report-center/`) |
+| `/profile` | Profile | Account & password, theme and motion preferences (`views/profile/index.vue`) |
+| `/chart/*` | Analytic charts ×4 | Historical frequency/level, predicted share/distribution, fullscreen zoom (`views/chart/` + `useRiskAnalytics`) |
+| `/admin` | Administration (admin only) | Health overview, model management (5 provider sub-pages), agent, datasource, logs, users (`views/admin/`, 12 files) |
 
-| Page | Route | Access | Capabilities |
-| ---- | ----- | ------ | ------------ |
-| Login / Register | `/login` | Public | JWT login, register-and-login, `?redirect=` return |
-| Situation Dashboard | `/dashboard` | Auth | Historical fire points / predicted risk / prefecture boundaries / heatmap / clustering / draw & measure / export PNG + 4 charts; one-click 2D/3D switch (Three.js digital twin); left AI fire-image recognition rail (vision model + history + Markdown rendering + speech) |
-| Smart Query | `/smart-query` | Auth | Natural language → intent parsing → summary / table / chart / map four-way linkage; query history persisted server-side (dedup by text); voice input auto-execute + summary playback |
-| Knowledge Base | `/knowledge-base` | Auth | Document upload & management + RAG Q&A (streaming typewriter + non-streaming fallback) + citations + full-text reader + PDF inline preview / original download; voice question + answer playback |
-| Agent Center | `/agent-center` | Auth | Multi-agent pipeline with SSE node-level progress + HITL approval (approve / edit / reject) + full task replay + capability panel; voice task submission + report playback |
-| Report Center | `/report-center` | Auth | Report list / detail / type filter / model badge / export Markdown / HTML / print to PDF (soft delete); report speech playback |
-| Profile | `/profile` | Auth | Sidebar avatar entry, change email / password |
-| Admin | `/admin` | **admin only** | Overview / datasource / model access (5 providers incl. coarena + AMD 4 capability classes + Bailian free-tier catalog + quota snapshot) / agent parameters / logs / users |
+## Architecture
 
-**Highlights**:
+Five layers: **bootstrap → router guards → network layer (single outlet) → state (Pinia + module-level singletons) → views**. Cross-page streaming state never lives in components (route unmount would destroy it) — it lives in **module-level singletons** (`useAgentStreamState` / `useKbQa`), cleared on logout to prevent cross-account leakage.
 
-- **Agent identity across the UI**: DataAgent pipeline status and VisionAgent rail on the dashboard, QueryAgent parse panel on smart query, RagAgent retrieval panel in the knowledge base, ReportAgent badge in the report center.
-- **3D digital-twin dashboard**: `components/map/Map3D.vue` (Three.js) — extruded prefecture polygons + side light-sweep shader + bezier flight lines + screen-space clustered fire columns (40px greedy clustering mirrored to the 2D OpenLayers cluster behaviour).
-- **SSE streaming + HITL**: `openTaskStream` consumes node-level progress over `fetch` with an `Authorization` header (auto fallback to task detail on disconnect; the first `report_snapshot` frame restores what the current run has already produced); report drafts require human approval before being finalized into the report center.
-- **Unified HTTP kernel**: every request goes through `api/http.js` (auto Bearer, 401 logout redirect, envelope parsing, upload progress, stream reading).
-- **Dual theme + visual system v2**: `gis-theme.css` tokens + `theme-v2.css`, `html.dark` toggle applied before first paint; `localStorage.fire_agent_theme_v2 = 'off'` rolls back to the legacy visual layer.
-- **End-to-end voice**: `utils/speech.js` records PCM via Web Audio API and encodes WAV in the browser (ASR), and plays TTS audio blobs.
-- **Graceful degradation**: dashboard falls back to local JSON when backend APIs fail; no blank screens.
-- **Single source of risk levels**: 5-level fire-risk colours and copy live in `utils/riskLevel.js` and match the backend thresholds exactly.
+```mermaid
+flowchart TB
+    subgraph ENTRY["Bootstrap"]
+        HTML["index.html<br/>CDN: ol compat build / FileSaver / iconfont<br/>meta referrer: no-referrer"] --> MAIN["main.js<br/>theme pre-applied → Pinia/Router/ElementPlus(zhCn)<br/>ordered styles → mount → click feedback"]
+    end
 
----
+    MAIN --> ROUTER["router/index.js<br/>12 routes · guards · public-site View Transitions"]
 
-## 2. Tech Stack
+    subgraph NET["Network layer · single outlet"]
+        HTTP["api/http.js<br/>authFetch: Bearer injection / X-Token-Refresh renewal<br/>401 logout · Raw variants · XHR upload progress · postStream"]
+        APIS["api/* 8 business modules<br/>auth/dashboard/query/rag/agent/report/vision/admin"]
+        HTTP --- APIS
+    end
 
-| Category | Technology | Version | Purpose |
-| -------- | ---------- | ------- | ------- |
-| Framework | Vue 3 (Composition API) | ^3.5.13 | All pages use `<script setup>` |
-| Routing | Vue Router | ^4.5.0 | 8 routes + auth/admin guards |
-| State | Pinia | ^3.0.1 | auth store + theme store (token / user / theme persisted) |
-| UI kit | Element Plus | ^2.9.6 | Tables / pagination / upload / message / confirm (zh-CN + auto import) |
-| Map engine | OpenLayers | ^10.4.0 | Tianditu basemap, clustering, heatmap, boundaries, draw/measure |
-| 3D engine | Three.js | ^0.186.1 | Digital twin (extruded polygons / flight lines / clustered columns / CSS2D labels) |
-| Geospatial | Turf.js | ^7.2.0 | Area / distance measurement |
-| Charts | ECharts | ^5.6.0 | 4 dashboard charts + smart-query result charts (GIS dark theme) |
-| Heatmap | webgl-heatmap | ^0.2.3 | Fire-point density heatmap |
-| Build | Vite | ^6.1.0 | Dev server + `/api` and `/tianditu` proxies |
-| Utilities | file-saver / moment | ^2.0.5 / ^2.30.1 | Map export, time formatting |
-| Quality | ESLint 9 + oxlint | dev | `npm run lint` runs both |
+    ROUTER --> VIEWS
 
----
+    subgraph STATE["State"]
+        AUTH["stores/auth<br/>token/user persistence · singleton reset on logout"]
+        THEME["stores/theme<br/>light/dark via data-theme"]
+        AGS["useAgentStreamState<br/>singleton: report/thought/round buffers"]
+        KBQ["useKbQa<br/>singleton: QA stream + task process"]
+        TS["useTaskStream<br/>SSE subscription + 180ms batched flush"]
+    end
 
-## 3. Project Structure
+    subgraph VIEWS["Views"]
+        DASH["dashboard<br/>Map2D/Map3D · vision · alerts"]
+        AGENT["agent-center<br/>timeline / thought panel / approval"]
+        OTHER["smart-query / knowledge-base /<br/>report-center / admin / chart / welcome"]
+    end
 
+    APIS --> BE["Backend FastAPI :8000<br/>HTTP + SSE"]
+
+    AUTH --> AGS
+    AUTH --> KBQ
+    TS --> AGS
+    DASH --> OTHER
 ```
+
+## Tech Stack
+
+| Category | Choice (per package.json) |
+| --- | --- |
+| Framework | Vue `^3.5.13` + Vue Router `^4.5.0` + Pinia `^3.0.1` |
+| Build | Vite `^6.1.0` + @vitejs/plugin-vue; unplugin-auto-import / unplugin-vue-components (ElementPlusResolver) |
+| UI | Element Plus `^2.9.6` (globally registered in main.js with zhCn locale) |
+| Charts | ECharts `^5.6.0` |
+| Map | OpenLayers `ol ^10.4.0` + `@turf/turf ^7.2.0` + `webgl-heatmap ^0.2.3` |
+| 3D | Three.js `^0.186.1` (dynamic `import('three')` only) |
+| Motion | GSAP `^3.15.0` + Lenis `^1.3.27` (public site only) |
+| Utils | file-saver `^2.0.5`, moment `^2.30.1`, sass-embedded |
+| Quality | ESLint 9 + eslint-plugin-vue + oxlint + npm-run-all2 |
+
+## Project Layout
+
+```text
 fire_agent_front/
-├── vite.config.js                  ← /api proxy → http://localhost:8000;
-│                                     /tianditu proxy with referer stripped (avoids 403);
-│                                     Element Plus auto import; @ alias → src
-├── .env.example                    ← VITE_TIANDITU_KEY / VITE_AMAP_KEY
-├── package.json                    ← dependencies and scripts
-└── src/
-    ├── main.js                     ← Pinia / Router / Element Plus zh-CN; OL canvas willReadFrequently patch; theme applied early
-    ├── App.vue
-    ├── router/
-    │   ├── index.js                ← 8 routes + global guards (auth + admin)
-    │   └── navItems.js             ← sidebar nav definitions (adminOnly filter, icons rendered by AppIcon)
-    ├── layout/MainLayout.vue       ← 72px sidebar (icon + 11px label), collapse, theme switch, avatar → profile
-    ├── stores/
-    │   ├── auth.js                 ← token / user in localStorage; login / register / logout / updateUser
-    │   └── theme.js                ← html.dark + html.theme-v2; localStorage persistence
-    ├── api/
-    │   ├── http.js                 ← HTTP kernel: authFetch / parseJson / get / post / put / del /
-    │   │                              postFormJson / postFormWithProgress / postStream
-    │   ├── auth.js                 ← PUT /auth/me, PUT /auth/me/password (login/register handled by stores/auth.js)
-    │   ├── dashboard.js            ← history fires / predicted risks
-    │   ├── query.js                ← query execution + history
-    │   ├── rag.js                  ← documents / Q&A / Q&A history
-    │   ├── agent.js                ← task CRUD / resume / SSE stream subscription (fetch + Authorization) / capabilities & status
-    │   ├── report.js               ← report list / detail / delete / export
-    │   ├── admin.js                ← status / config / logs / model catalogs / quota / tests / users
-    │   └── vision.js               ← fire-image recognition / image stream / TTS / ASR
-    ├── composables/
-    │   ├── useTaskStream.js        ← Agent SSE subscription (report_snapshot / step / report_think / think_reset / report_delta / approval / report / error + 180ms batched flush + 4s detail polling fallback while running)
-    │   ├── useRiskAnalytics.js     ← risk scoring / levels / prefecture list / predicted GeoJSON / chart sources
-    │   ├── useRequest.js           ← loading / error wrapper
-    │   ├── useResizeObserver.js    ← chart container resize observer
-    │   ├── useCountUp.js           ← number roll-up animation
-    │   └── useThemeTokens.js       ← read theme CSS variables in JS
-    ├── components/
-    │   ├── base/                   ← AppIcon / AppBadge / AppEmpty / AppIconButton / AppPanel /
-    │   │                              AppSectionTitle / AppSegmentedControl
-    │   ├── common/                 ← HistoryPanel / MarkdownView / SpeakButton / VoiceInputButton
-    │   ├── chart/                  ← EChart wrapper / ChartFullscreenDialog
-    │   ├── map/
-    │   │   ├── Map2D.vue           ← OpenLayers 2D map (Tianditu basemap / cluster / heatmap / boundaries / highlight)
-    │   │   └── Map3D.vue           ← Three.js digital twin
-    │   ├── clock.vue
-    │   └── SystemCapabilities.vue  ← capability panel (GET /agent/capabilities)
-    ├── utils/
-    │   ├── speech.js               ← PCM → 16-bit WAV (ASR) + TTS playback (480-char truncation)
-    │   ├── markdown.js             ← safe Markdown rendering (HTML escaped)
-    │   ├── riskLevel.js            ← 5-level risk colours / copy (matches backend)
-    │   ├── config.js               ← API_V1 and constants
-    │   ├── themeTokens.js / llmProviders.js / reportMeta.js
-    │   ├── map3dGeo.js / map3dMaterial.js / map3dTheme.js
-    │   ├── cityCenter.js / parseGeoData.js / setPointStyle.js / timeWeather.js
-    │   └── draw.js / computed.js / downLoad.js
-    ├── style/
-    │   ├── common.css
-    │   ├── gis-theme.css           ← light/dark CSS variable tokens (html.dark)
-    │   ├── theme-v2.css            ← visual system v2 (headers / cards / buttons / tables / hairlines / square badges)
-    │   └── markdown.css
-    ├── views/
-    │   ├── login/index.vue
-    │   ├── dashboard/              ← index + 8 sub-components (AnimNumber, ClusterDrawer, DashboardTopBar,
-    │   │                              FireWarningBar, MapOverlays, MapToolbar, RailFilterPanel, VisionRail)
-    │   ├── smart-query/            ← index + 5 sub-components (QueryHistoryRail, QueryInputPanel,
-    │   │                              QueryParsePanel, QueryResultMap, QueryResultPanel)
-    │   ├── knowledge-base/         ← index + 6 sub-components (KbAnswerPanel, KbDocReader, KbDocsPanel,
-    │   │                              KbQaInput, KbReferenceList, KbRetrievalPanel)
-    │   ├── agent-center/           ← index + 6 sub-components (AgentPipeline, AgentReportView, AgentStreamView,
-    │   │                              ApprovalPanel, TaskFormCard, TaskHistoryList)
-    │   ├── report-center/          ← index + ReportListPanel + ReportDetailPanel
-    │   ├── admin/                  ← index + AdminOverview, AdminDatasource, AdminModel,
-    │   │                              AdminModelAliyun, AdminModelAmd, AdminModelLongcat, AdminModelOllama,
-    │   │                              AdminModelCoarena, AdminAgent, AdminLogs, AdminUsers
-    │   ├── chart/                  ← 4 dashboard charts
-    │   └── profile/index.vue
-    └── assets/                     ← local fallback data (Yunnan_fire.json / Yunnan_border.json /
-                                        predict_2025_2026_daily.json / predict_2025_2026_month.json)
+├── index.html                  # CDN (ol compat / FileSaver / iconfont) + no-referrer
+├── vite.config.js              # base './'; /api and /tianditu dev proxies (Referer stripped)
+├── nginx.conf                  # prod: /api proxy (SSE buffering off) + tile proxy + SPA fallback
+├── Dockerfile                  # node:20 build → nginx:alpine + healthcheck
+├── src/
+│   ├── main.js                 # bootstrap: theme → plugins → ordered styles → mount
+│   ├── router/                 # index.js routes+guards; navItems.js
+│   ├── api/                    # http.js single outlet + 8 business modules
+│   ├── stores/                 # auth / theme
+│   ├── composables/            # 11: useTaskStream / useAgentStreamState / useKbQa /
+│   │                           #   useMotionPreference / usePubMotion / useCountUp /
+│   │                           #   useRequest / useResizeObserver / useReveal /
+│   │                           #   useRiskAnalytics / useThemeTokens
+│   ├── utils/                  # 19: riskLevel (5-level vocabulary) / markdown / thinkText /
+│   │                           #   themeTokens / llmProviders / speech / cityCenter /
+│   │                           #   map3d* / parseGeoData / draw ...
+│   ├── components/             # base (8) / map (Map2D, Map3D) / chart / agent-center /
+│   │                           #   common / welcome (Pub* + 4 WebGL + DigitRoll/QtCursor)
+│   ├── views/                  # welcome(5) / login / dashboard / smart-query /
+│   │                           #   knowledge-base / agent-center / report-center /
+│   │                           #   profile / admin(12) / chart(4)
+│   ├── style/                  # theme-v2 tokens / qt / gis-theme / markdown /
+│   │                           #   ui-polish / click-feedback / common
+│   └── assets/                 # Yunnan_fire.json / Yunnan_border.json /
+│                               #   predict_2025_2026_*.json / GTWR csv / terrain normal map
+├── README.assets/              # demo screenshots & GIFs (referenced here)
+├── docs/                       # design docs & thesis volumes
+└── specs/                      # public-site audit archive
 ```
 
-### 3.1 Layering conventions
-
-- `views/*` only orchestrates; complex blocks are split into sibling sub-components. **No single file exceeds 800 lines after the refactor.**
-- All backend calls go through `api/*`; pages never call `fetch` directly. `api/http.js` is the only HTTP kernel.
-- Reusable pure computation lives in `composables/` (e.g. `useTaskStream`, `useRiskAnalytics`) and never holds map instances.
-- Visual tokens come from `gis-theme.css` / `theme-v2.css`; no hard-coded colours in components.
-
-### 3.2 Legacy file cleanup
-
-The following leftover files from earlier versions (untracked in git, referenced by no page) were removed on 2026-11-01; the `unplugin-vue-components` `Map3D` naming-conflict warning is gone with them:
-
-- `src/components/map.vue` (replaced by `src/components/map/Map2D.vue`)
-- `src/components/Map3D.vue` (replaced by `src/components/map/Map3D.vue`)
-- `src/utils/authFetch.js` (inlined into `src/api/http.js`)
-- `src/utils/echartsGisTheme.js` (replaced by `RISK_COLORS` in `utils/riskLevel.js`)
-
----
-
-## 4. Page-by-Page Features
-
-### 4.1 Login / Register (`/login`)
-
-- Two modes with validation (username ≥ 2 chars, password ≥ 6 chars, confirmed password).
-- Successful login/register stores the JWT in `localStorage.fire_agent_token` and returns to `?redirect=`.
-- No sidebar on this route (BlankLayout); dark glass card UI.
-
-### 4.2 Situation Dashboard (`/dashboard`)
-
-- **Data flow**: `Promise.all` for historical fire points (max 5000) / daily predictions / monthly predictions; any failure falls back to local JSON.
-- **2D map** (`components/map/Map2D.vue`): Tianditu basemap, clustering (distance 40, `ClusterDrawer` on click), webgl heatmap, 16 prefecture boundaries, polygon/line draw + Turf measurement, PNG export.
-- **3D digital twin** (`components/map/Map3D.vue`): extruded prefecture polygons + light-sweep shader + bezier flight lines + screen-space clustered columns (40px greedy clustering mirrored to the 2D cluster) + ExtrudeGeometry base pads; light/dark theme; entry dive, hover lift, `city-click` highlighting the 2D layer.
-- **Fire-risk warning** (`FireWarningBar.vue` + `composables/useRiskAnalytics.js`): overall score, 5-level rating, prefecture risk list and dynamic summary from `Final_Fire_Index` (daily) or `Risk_Score` (monthly).
-- **Charts** (`views/chart/`): historical risk-level distribution / fire frequency / predicted warning share / predicted distribution, with fullscreen view.
-- **Top bar** (`DashboardTopBar.vue`): live clock, AMap weather, daily/monthly switch, DataAgent pipeline status.
-- **Left AI fire-image rail** (`VisionRail.vue`, collapsible 34px ↔ 310px): drag-and-drop photo → vision model → Markdown result (verdict / scene / severity / actions) → speech playback; history replay via authenticated image stream; single-item delete.
-
-### 4.3 Smart Query (`/smart-query`)
-
-- Natural-language input (textarea, Ctrl+Enter, 4 examples) + voice input (record → ASR → auto execute).
-- **QueryAgent parse panel** (`QueryParsePanel.vue`): intent (history / predict / summary), structured parameter chips, parser badge (`llm` / `keyword`), explanation.
-- **Four-way result linkage**: summary card (speech), dynamic-column table, chart (bar / line / pie), map (`QueryResultMap.vue` with risk-level colours and auto-fit).
-- **History rail** (`QueryHistoryRail.vue`): collapse/expand, server persistence (dedup by text), per-user isolation, pagination, single delete, parser label, full-result replay.
-
-### 4.4 Knowledge Base (`/knowledge-base`)
-
-- **Documents panel** (`KbDocsPanel.vue`): drag/click upload (PDF / TXT / MD), byte-level progress, status badges, delete, prompt category.
-- **Q&A** (`KbQaInput.vue` / `KbAnswerPanel.vue`): example questions, voice question (auto submit after ASR), answer card with LLM / keyword badge + speech playback.
-- **Retrieval panel** (`KbRetrievalPanel.vue`): matched documents / chunks / method (hybrid / keyword + rerank).
-- **Citations** (`KbReferenceList.vue`): relevance score + expandable full text.
-- **Document reader** (`KbDocReader.vue`): `GET /rag/documents/{id}/content` (chunks concatenated) in a paper-style overlay; PDF inline preview via `GET /rag/documents/{id}/file` with original download.
-- **Streaming Q&A**: prefers `POST /rag/ask/stream` (SSE typewriter, citations appended at the end), falls back to the non-streaming endpoint.
-
-### 4.5 Agent Center (`/agent-center`)
-
-- Task input (`TaskFormCard.vue`, Ctrl+Enter + examples) + voice input (auto execute after ASR).
-- **Agent status bar**: 6 agents (including Reviewer) from `GET /agent/status`.
-- **Pipeline** (`AgentPipeline.vue`): parse task → query data → analyze GIS → retrieve knowledge → generate report → quality review → human approval, with completed / running / pending states. The 7th step (human approval) can be hidden for legacy tasks; the backend graph actually has 8 nodes (including the UI-less `join`).
-- **SSE progress** (`composables/useTaskStream.js`): `openTaskStream` subscribes to `GET /agent/tasks/{id}/stream` over `fetch` with `Authorization: Bearer` (the token never goes into the query string), streaming node progress and `report_delta` (typewriter, 180ms batched flush); the first `report_snapshot` frame restores the current run's report/thinking, and a broken stream falls back to `GET /agent/tasks/{id}`.
-- **HITL approval** (`ApprovalPanel.vue`): the task pauses after the draft report is generated; approve / approve-edited / reject-with-comment; only after resume is the report finalized into the report center.
-- **Capability panel** (`SystemCapabilities.vue`): `GET /agent/capabilities` (LLM / checkpointer / orchestration / data / RAG / memory / MCP / observability / evaluation / degradation).
-- **Execution summary** (`AgentStreamView.vue`) + Markdown report (`AgentReportView.vue`, speech) + ReportAgent badge; when the pipeline is collapsed the report card fills the remaining height (`flex: 1`) and scrolls internally.
-- **Task history** (`TaskHistoryList.vue`): server-persisted, click to replay, single delete; replay chain: local cache → `GET /agent/tasks/{id}` with persisted steps (`agent_task_steps`) and linked report.
-
-### 4.6 Report Center (`/report-center`)
-
-- **List panel** (`ReportListPanel.vue`): type filter (all / daily / weekly / monthly / special) + pagination + type badges / tags / summary + single delete.
-- **Model badge**: `llm_model` first (e.g. qwen-max), fallback to provider name (Alibaba Bailian / AMD GPU Cloud / LongCat / Ollama).
-- **Soft delete**: a user delete hides the report only for that user (admins still see it); an admin delete is a global soft delete.
-- **Detail** (`ReportDetailPanel.vue`): Markdown rendering + speech (summary + body) / export Markdown / export HTML / print to PDF / delete.
-- ReportAgent badge marks agent-generated reports.
-
-### 4.7 Admin (`/admin`, admin only)
-
-| Tab | Features |
-| --- | -------- |
-| Overview | Version, database status, LLM availability, 5 agent cards |
-| Datasource | Masked database URL + connection test |
-| Model access | Five provider blocks (AMD GPU Cloud / coarena / LongCat / local Ollama / Alibaba Bailian, fixed seg order): provider switch, masked API key (`sk-***xxx`), model selection, save writes `.env` and hot-reloads, real LLM invoke test; **Bailian free-tier catalog** (5 tabs: LLM / vision / omni / speech / embedding, live availability, ordered free-first → longer validity → current → verified, one-click "Use"); **AMD 4-class catalog** (LLM / vision / speech / OCR, live tokenfactory crawl, free / limited-free / paid tiers); **LongCat catalog**; **Bailian quota snapshot** (5 categories + account quota table); **coarena live catalog** (keyless `/models`; all catalog prices are 0 and non-authoritative — with a key, 1-token probing + the official 402 message yield the account-scoped daily-free list, currently GPT-6 Luna / Gemini 3.8 Flash / DeepSeek V4.1 Flash 1017, shown as a timestamped "probed free list" label; resets daily 00:00 UTC; `/limits` usage chips; one-click "Use") |
-| Agent params | Orchestration temperature / report temperature / max agents |
-| Logs | 200-entry ring buffer (agent tasks / config changes / user management / connection tests), 30s polling |
-| Users | User list, role change (self-change blocked), delete user (self-delete blocked; purges owned data) |
-
-### 4.8 Profile (`/profile`)
-
-- Reachable from the sidebar avatar; update email (`PUT /auth/me`) and password (`PUT /auth/me/password`, old-password check, confirmed new password).
-
----
-
-## 5. Frontend API Modules ↔ Backend Endpoints
-
-> All paths are prefixed with `/api/v1`. `api/http.js` attaches `Authorization: Bearer <token>`; every business endpoint requires auth except `GET /`, `GET /health`, `POST /auth/login`, `POST /auth/register` and `GET /dashboard/summary` (aggregate counts only); `scripts/check_auth_coverage.py` enforces an explicit auth declaration for all 62 backend routes.
->
-> JWTs use HS256 with `exp = iat + 15h` and a sliding session: authenticated responses may carry `X-Token-Refresh` (exposed via CORS `expose_headers`), and the client absorbs it only within a 10-minute activity window, so just 15 consecutive idle hours force a re-login. The `tv` claim is compared with `users.token_version`, so a password change or deactivation revokes old tokens (a token without `tv` counts as 0).
-
-| Frontend module | Function | Method & endpoint |
-| --------------- | -------- | ----------------- |
-| `stores/auth.js` | `login` / `register` | `POST /auth/login`, `POST /auth/register` |
-| `api/auth.js` | `updateMe` / `changePassword` | `PUT /auth/me`, `PUT /auth/me/password` |
-| `api/dashboard.js` | `fetchHistoryFires` / `fetchPredictRisks` | `GET /dashboard/history-fires`, `GET /dashboard/predict-risks` |
-| `api/query.js` | `execute` | `POST /query/execute` |
-| `api/query.js` | history CRUD | `GET /query/history`, `GET /query/history/{id}`, `DELETE /query/history`, `DELETE /query/history/{id}` |
-| `api/rag.js` | documents | `GET /rag/documents`, `POST /rag/documents` (FormData), `DELETE /rag/documents/{id}`, `GET /rag/documents/{id}/content` |
-| `api/rag.js` | Q&A | `POST /rag/ask`, `POST /rag/ask/stream` (SSE) |
-| `api/rag.js` | Q&A history | `GET /rag/history`, `GET /rag/history/{id}`, `DELETE /rag/history`, `DELETE /rag/history/{id}` |
-| `views/knowledge-base/KbDocReader.vue` | original file | `GET /rag/documents/{id}/file` (authenticated URL built in the component) |
-| `api/agent.js` | status / capabilities | `GET /agent/status`, `GET /agent/capabilities` |
-| `api/agent.js` | tasks | `POST /agent/tasks`, `GET /agent/tasks`, `GET /agent/tasks/{id}`, `DELETE /agent/tasks/{id}` |
-| `api/agent.js` | `resumeTask` | `POST /agent/tasks/{id}/resume` (approve / edit / reject) |
-| `api/agent.js` | `openTaskStream` | `GET /agent/tasks/{id}/stream` (SSE, `fetch` + `Authorization` header) |
-| `api/report.js` | list / detail / delete | `GET /reports/list`, `GET /reports/{id}`, `DELETE /reports/{id}` |
-| `api/report.js` | export | `GET /reports/export/{id}?format=md\|html` |
-| `api/admin.js` | status / config / logs | `GET /admin/status`, `GET /admin/config`, `POST /admin/config`, `GET /admin/logs?limit=100` |
-| `api/admin.js` | catalogs / quota | `GET /admin/llm/models?provider=aliyun\|amd\|ollama\|longcat`, `GET /admin/bailian/quota` |
-| `api/admin.js` | tests / users | `POST /admin/test/db`, `POST /admin/test/llm`, `GET /admin/users`, `PUT /admin/users/{id}/role`, `DELETE /admin/users/{id}` |
-| `api/vision.js` | recognition | `POST /vision/analyze`, `GET /vision/history`, `DELETE /vision/history/{id}`, `GET /vision/image/{id}` |
-| `api/vision.js` | audio | `POST /vision/audio/speech`, `POST /vision/audio/transcriptions` |
-
-**Two streaming channels**:
-
-- Agent progress uses `fetch + ReadableStream` (`api/agent.js#openTaskStream` with an `Authorization` header) instead of `EventSource`: the native API cannot send custom headers, and a token in the query string would leak into Nginx access logs.
-- RAG Q&A also uses `fetch + ReadableStream` (`api/http.js#postStream`) because the question must be POSTed with query / top_k.
-
----
-
-## 6. Requirements
-
-| Component | Requirement |
-| --------- | ----------- |
-| Node.js | **18+** (20 LTS recommended) |
-| npm | 9+ (bundled with Node) |
-| Backend | `fire_agent_back` running at `http://localhost:8000` |
-| Browser | Modern Chrome / Edge (voice requires a secure context) |
-
----
-
-## 7. Quick Start
-
-### 7.1 Start the backend first
+## Quick Start
 
 ```bash
-cd fire_agent_back
-conda activate fire_agent_back
-uvicorn app.main:app --reload --port 8000
-```
-
-See the backend README for details: https://gitee.com/WJLGraph/Fire_agent_back
-
-Backend `.env` (see the backend repository's `.env.example`): `ENV` (development | production), `JWT_SECRET` (empty in the template; generate with `python -c "import secrets;print(secrets.token_urlsafe(48))"`), `ADMIN_INIT_PASSWORD` (empty), `CORS_ORIGINS` (JSON array).
-
-### 7.2 Start the frontend
-
-```bash
-cd fire_agent_front
+# Prerequisites: Node 20+; backend running at 127.0.0.1:8000 (see backend README)
 npm install
-npm run dev
+
+npm run dev        # http://localhost:5173 (/api proxied to localhost:8000)
+npm run build      # dist/ with base './', hostable anywhere static
+npm run preview    # preview the build
+npm run lint       # oxlint (correctness) + eslint
 ```
 
-Open **http://localhost:5173**.
+The built-in account comes from the backend seed admin (`admin`; password per backend `ADMIN_INIT_PASSWORD`). The API base is uniformly relative `/api` (`utils/config.js`: `VITE_API_BASE || '/api'`) — Vite proxies it in dev, Nginx in prod; only cross-domain split deploys touch `.env.production`. `.env*` contents are never shown in docs.
 
-- Default admin: `admin / 123456` (seeded on first backend start).
-- Unauthenticated users are redirected to `/login`.
-- Env vars (`.env.example`): `VITE_TIANDITU_KEY`, `VITE_AMAP_KEY`.
+## Routing & Guards
 
-### 7.3 Proxy configuration
-
-```js
-server: {
-  proxy: {
-    '/api': {
-      target: 'http://localhost:8000',
-      changeOrigin: true,
-    },
-    '/tianditu': {
-      target: 'http://t0.tianditu.com',
-      changeOrigin: true,
-      rewrite: p => p.replace(/^\/tianditu/, ''),
-      configure: proxy => {
-        proxy.on('proxyReq', req => delete req.getHeaders().referer)   // strip referer to avoid Tianditu 403
-      },
-    },
-  },
-}
+```mermaid
+flowchart TB
+    NAV["navigation"] --> VT{"/welcome ↔ /welcome subpage?<br/>(beforeResolve)"}
+    VT -->|"yes, ViewTransition supported<br/>and motion allowed"| VT2["startViewTransition<br/>old page fades up 200ms, new page<br/>clip-path expands 320ms<br/>PAGE_ORDER decides direction + page banner"]
+    VT -->|"no"| GUARD["beforeEach guard"]
+    VT2 --> GUARD
+    GUARD --> PUB{"meta.public?<br/>(/welcome* /login)"}
+    PUB -->|"yes"| NEXT["pass"]
+    PUB -->|"no"| LOGIN{"auth.isLoggedIn?"}
+    LOGIN -->|"no token or unreadable state"| REDIR["/login?redirect=original path"]
+    LOGIN -->|"logged in"| ADMIN{"requiresAdmin<br/>and role≠admin?"}
+    ADMIN -->|"yes"| WARN["warn, back to /dashboard"]
+    ADMIN -->|"no"| NEXT
 ```
 
-If the backend runs on another port, change the `/api` target and restart `npm run dev`.
+- All page components are lazy `import()`ed for automatic chunk splitting.
+- Transitions between the five `/welcome` pages are driven by `router.beforeResolve` (`PAGE_ORDER` order decides forward/backward; `qt.css` consumes `html[data-vt-dir]`); elements with `data-no-vt` (hero CTAs) bypass transitions via a `pointerdown` capture-phase flag.
 
-### 7.4 Accounts and permissions
+## Network Layer & Auth (http.js)
 
-| Account | Role | Accessible pages |
-| ------- | ---- | ---------------- |
-| admin | admin | All 8 pages (including Admin) |
-| registered | user | 7 pages (Admin excluded) |
+[src/api/http.js](src/api/http.js) is the **single network outlet**. Agent and RAG SSE streams also use fetch readers (`postStream` / `openTaskStream`) with header-based auth — **the JWT never enters URLs or Nginx access logs**.
+
+```mermaid
+sequenceDiagram
+    participant C as callers (api/* modules)
+    participant H as authFetch
+    participant B as backend
+    participant A as auth store
+
+    C->>H: get/post/put/del/*Raw/postStream
+    H->>H: inject Authorization: Bearer
+    H->>B: fetch(url)
+    alt 401 (token invalid)
+        B-->>H: 401
+        H->>A: logout() (resets stream singletons)
+        H->>H: redirect /login?redirect=current
+        H-->>C: throw session expired
+    else ok
+        B-->>H: 200 + maybe X-Token-Refresh
+        H->>H: consumeRefreshedToken:<br/>only if last real user activity ≤10min
+        H->>A: setToken silently persisted
+        H-->>C: Response / envelope {code,message,data}
+    end
+```
+
+Key mechanics:
+
+| Mechanism | Detail |
+| --- | --- |
+| Real-activity detection | only `pointerdown/keydown/wheel/visibilitychange` refresh `lastActivityAt`; 10s-level polling timers **don't count** — otherwise a background tab would keep the 15h idle expiry alive forever. If idle >10min (`IDLE_RENEW_LIMIT_MS`), the renewal ticket is dropped so the session naturally expires |
+| Envelope contract | `parseJson`: requires `res.ok` && `code===200`; otherwise throws `detail/message`. Calls needing HTTP status (404/403) or binary use the `*Raw` variants |
+| Query strings | `buildQuery` skips `undefined/null/''`; `withQuery` appends |
+| Upload progress | fetch exposes no upload progress → `postFormWithProgress` (XHR): `onProgress(loaded,total)` + same 401/renewal handling |
+| 401 fallback | calls `logout()` (local-only), not `logoutRemote()` — the token is already dead; don't hit the backend again |
+
+## Agent Center (SSE + HITL Approval)
+
+![Multi-agent writing](README.assets/31多Agent写作.gif)
+
+The most complex page: `views/agent-center/index.vue` + 7 sub-components, state core is `useTaskStream` (subscription) + `useAgentStreamState` (**module-level singleton**, survives route changes). Every pipeline stage arrives as an SSE frame:
+
+```mermaid
+flowchart TB
+    CREATE["POST /agent/tasks<br/>(api/agent.js createTask)"] --> SUB["GET /agent/tasks/{id}/stream<br/>(openTaskStream: fetch + Accept: text/event-stream<br/>not EventSource — no custom headers possible)"]
+    SUB --> LOOP["fetch reader loop<br/>buf.split('\\n\\n') frames<br/>data: line JSON.parse<br/>': ping' heartbeats skipped"]
+    LOOP --> DISP{"payload.type dispatch (handleEvent)"}
+
+    DISP -->|"step"| S1["mergeStep upsert by step name<br/>timeline running spinner / completed advance<br/>generate_report running → typing shell pre-lit"]
+    DISP -->|"report_think"| S2["pushThink into non-reactive buffer"]
+    DISP -->|"report_delta"| S3["pushDelta into non-reactive buffer"]
+    DISP -->|"think_reset"| S4["drop buffered residue + truncateLiveThink<br/>server-truncated text replaces that round"]
+    DISP -->|"report_snapshot"| S5["first frame backfill: body/thought produced<br/>while away (local kept if longer)"]
+    DISP -->|"approval"| S6["approval draft replaces stream buffer<br/>ApprovalPanel opens · connection closed"]
+    DISP -->|"report"| S7["terminal full overwrite + thought rounds merged<br/>history pushed · lock released"]
+    DISP -->|"error"| S8["error toast · connection closed · history synced"]
+
+    S2 & S3 --> FLUSH["180ms timer batched flush into reactive state<br/>(FLUSH_MS: per-frame writes into large reactive strings<br/>chain O(n²) recomputation — page freeze on long tasks)"]
+    S6 --> ACT["approve / edit / reject<br/>POST /tasks/{id}/resume<br/>approving lock + approvalHandled flag<br/>swallows late/replayed approval frames"]
+    ACT --> SUB2["re-subscribe after resume<br/>same task keeps buffer, deltas continue on screen"]
+    SUB2 --> LOOP
+```
+
+**Three reliability designs** (all driven by real user feedback):
+
+1. **Page switching never loses progress**: stream buffers (report body / thought rounds / run number) live in a module-level singleton, not component refs; task IDs persist in localStorage, and on return the `report_snapshot` first frame backfills what was produced while away.
+2. **Performance moat**: `report_delta/think` can arrive tens of times per second; deltas enter **non-reactive** buffers first, then flush into reactive state in 180ms batches — avoiding O(n) reactive recomputation stacking into an O(n²) main-thread long task.
+3. **Thoughts accumulate across all rounds per task**: review returns / rejection rewrites append new rounds to `streamThinkRounds` (round 2+ gets a light heading); terminal backfill merges via `mergeThinkRounds` prefix/suffix alignment (`utils/thinkText.js`) so the same passage never appears twice.
+
+Approval actions mirror backend semantics: **approve** finalizes / **edit** — the edited content becomes final / **reject** rewrites with feedback (frontend returns to generating state). If the approval frame is lost, the fallback kicks in: SSE drop → `loadTaskDetailFallback` fetches task detail and still renders the approval card for `awaiting_approval`.
+
+## RAG Knowledge Base QA
+
+![RAG knowledge base](README.assets/21RAG知识库.gif)
+
+`useKbQa` is also a **module-level singleton**: the fetch stream keeps running in module scope while the component unmounts; on return the same reactive state re-mounts — streaming continues typing, finished answers render directly.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Retrieving: askStream(q, top_k=5) POST /rag/ask/stream
+    Retrieving --> Reasoning: meta frame (retrieval info rendered first)
+    Reasoning --> DeepThink: think frame (qwen3/DeepSeek <think> section)
+    DeepThink --> Generating: delta frame (answer typewriter)
+    Generating --> done: done frame (full result = citations/model/elapsed)
+    Generating --> failed: error frame / network drop
+    failed --> Generating: fallback to non-streamed POST /rag/ask
+    done --> [*]
+    failed --> [*]
+    Retrieving --> cancelled: user abort (AbortController)
+    cancelled --> [*]
+```
+
+- **Task process**: every question registers into `kbTasks` (≤30 entries, `reactive`-wrapped so phase changes recompute badges/drawer); phases advance in real time. A stale stream (`qaSeq` superseded) silently yields state ownership while the server finishes and archives.
+- **Zombie watchdog**: a 5s interval force-fails running tasks older than 10min (`WATCHDOG_MS`) and aborts the current stream — normal chains are far shorter; protects against a pathologically hung server leaving "in progress" forever.
+- **Logout cleanup**: `resetKbQaState()` marks all in-flight streams stale + aborts + clears everything, preventing the next account from seeing the previous account's QA.
+
+## Operations Dashboard & Maps
+
+![Heatmap](README.assets/04热力图效果.png)
+
+**Dashboard** (`views/dashboard/`): stat cards via `GET /dashboard/summary`, numbers through the three-stage pipeline (`useCountUp`: numeric ref → gsap tween proxy → `fmtStat` rendering) with fallbacks on bad fields; fire recognition (`VisionRail`) upload → verdict card + history; alert list (`FireWarningBar`) linked to map fly-to; TTS broadcast returns audio binary played directly.
+
+![Fire recognition](README.assets/09火情识别.gif)
+![Alerts](README.assets/13预警信息.png)
+
+**Map2D** (OpenLayers) toolbox:
+
+| Capability | Demo | Notes |
+| --- | --- | --- |
+| 5-level fire-point styling | ![Historical levels](README.assets/00-1历史火点等级.gif) | `setPointStyle.js` colors per `riskLevel.js` |
+| Heatmap | ![Heatmap](README.assets/04热力图效果.png) | webgl-heatmap overlay |
+| Measure distance/area | ![Measure](README.assets/05测量距离.png) | turf spatial math |
+| Brush drawing | ![Brush](README.assets/06画笔工具.png) | `draw.js` interactions |
+| Layer manager / filters | ![Layers](README.assets/07图层管理.png) ![Filter](README.assets/10筛选特定火点.png) | multi-source toggles + attribute filters |
+| Fly-to Yunnan / point details | ![Fly-to](README.assets/08定位到云南那.gif) ![Details](README.assets/11火点详情.png) | `cityCenter.js` 16 city centers |
+| Snapshot download | ![Download](README.assets/09下载地图.png) | canvas export + FileSaver |
+| 2D/3D switch | ![Switch](README.assets/14切换.png) | Map3D = Three.js terrain (normal-map elevation + boundary walls + camera flights) |
+
+**Weather/clock widgets** (data via backend MCP Amap weather chain): ![Weather](README.assets/02天气组件.png) ![Clock](README.assets/03时间组件.png)
+
+## Intelligent Query
+
+![Intelligent query](README.assets/11智能查询.gif)
+
+Natural-language input → one `POST /query/ask` returns "parse note + data rows + narrative" → `QueryParsePanel` + `QueryResultPanel` (table) + EChart (suggested chart) + `QueryResultMap` (map highlight) working in concert; `QueryHistoryRail` replays history (same user + same text renders the stored result without a new request).
+
+![Spatiotemporal query](README.assets/13时空查询.png)
+
+## Analytic Charts
+
+Four ECharts pages (`views/chart/` + `useRiskAnalytics`), sourced from local assets (`Yunnan_fire.json`, `predict_2025_2026_*.json`, GTWR CSV) and backend queries; `ChartFullscreenDialog` for zoom.
+
+| Chart | Demo |
+| --- | --- |
+| Historical fire-risk levels | ![Historical levels](README.assets/00-1历史火点等级.gif) |
+| Historical fire frequency | ![Frequency](README.assets/00-2历史火点频次.gif) |
+| Predicted levels | ![Predicted levels](README.assets/00-3预测等级.gif) |
+| Predicted share + details | ![Share](README.assets/00-4预测火点占比+详情.gif) |
+| Predicted regional risk | ![Regional](README.assets/00-5预测区域火险可视化.gif) |
+| Fullscreen zoom | ![Zoom](README.assets/12图表放大.png) |
+
+## Report Center
+
+![Report center](README.assets/41报告中心.gif)
+
+Paged list + report_type filter → detail (`utils/markdown.js` hand-written tokenizer rendering) → export md/html (blob download) → delete (confirm + animated removal); detail 404 is decided via `fetchDetailRaw` HTTP status, not envelope code.
+
+![Delete report](README.assets/42删除报告（修正）.png)
+
+## Administration
+
+![Administration](README.assets/51系统管理.gif)
+
+11 sub-views: health overview (DB/LLM), model management (aliyun/amd/ollama/longcat/coarena sub-pages + breaker view + model catalog + Bailian quota), agent, datasource tests, logs (redacted), user management (role change/delete, no self-delete). Config saves via `POST /admin/config`; secrets echo masked.
+
+## Sign in / Sign up
+
+![Sign in](README.assets/61注册登录.gif)
+
+Dual-tab form; success `await router.push(redirect)` with `/dashboard` fallback; re-entry guard prevents double submits.
+
+## Five-Level Fire-Risk Vocabulary (single source of truth)
+
+[src/utils/riskLevel.js](src/utils/riskLevel.js) is the only level vocabulary — canvas can't read CSS variables, so colors are static constants kept strictly in sync with `theme-v2.css` `--fs-risk-1..5` (changes must be two-way):
+
+```mermaid
+flowchart LR
+    subgraph Inputs
+        A["Final_Fire_Index<br/>one level per 20"]
+        B["Risk_Score<br/>one level per 0.2"]
+        C["FRP<br/>one level per 20"]
+        D["Confidence fallback<br/>low→2 / nominal→3 / high→5"]
+    end
+    A & B & C & D --> L["Level 1-5"]
+    L --> C1["1 Normal #6e9a87 pine green"]
+    L --> C2["2 Caution #a8a85a olive"]
+    L --> C3["3 Warning #c99a3e ochre"]
+    L --> C4["4 High #d2663a ember"]
+    L --> C5["5 Extreme #a8352e oxidized red"]
+```
+
+Every level carries `label/desc/measure` (response guidance) plus `SUMMARY_MAP` province-wide summaries, consumed uniformly by map styles, heatmap, charts, alert list and reports.
+
+## Public Site (/welcome)
+
+- Five pages share the `PubPage / PubHeader / PubFooter / PubPager` shell; `usePubMotion` centrally integrates Lenis + GSAP ScrollTrigger (scrub line drawing, pipeline lighting, mask reveals), cleaned up via `ctx.revert()`.
+- **Frozen data vocabulary**: 16 cities, 5,411 historical fires, 6 collaborating agents, seven-stage pipeline, six modules; tech-stack wording tracks package.json / requirements.txt.
+- **WebGL contract** (shared by HeroGL / TerrainGL / AgentNetGL / FlowField):
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle: mounted
+    Idle --> Init: IntersectionObserver enters viewport<br/>dynamic import('three')
+    Init --> Rendering: DPR≤1.5 · rAF loop
+    Rendering --> Paused: leaves viewport / document.hidden
+    Paused --> Rendering: visible again
+    Rendering --> Destroyed: unmount
+    Destroyed --> [*]: dispose geometry/materials + loseContext
+    Idle --> StaticFallback: no WebGL / reduced motion<br/>static SVG placeholder
+```
+
+- Hero keeps a single persistent left content group (text never fades or moves); scrolling only drives WebGL camera/heat changes and ≤10px parallax; all six module entries lead to `/login` — no privileged content on public pages.
+
+## Theme & Motion Discipline
+
+- **Tokens**: `theme-v2.css` defines all `--fs-*` tokens (color/type/radius/shadow/five risk colors); `data-theme` switches light/dark; components consume tokens only; `themeTokens.js` reads them at runtime for canvas/WebGL.
+- **Motion tri-state**: `useMotionPreference` (auto / on / off) gates every animation; reduced-motion goes fully static.
+- **GSAP discipline**: no `autoAlpha`, no `from()/fromTo()` (use `set + to`), no `overwrite`; animate transform/opacity/filter only; durations 160/300/600ms.
+- **Number rollups**: store numbers only; gsap tweens a plain proxy; rendering formats via `fmtStat(n, fallback)` — formatted strings never flow back into numeric sources.
+
+## Deployment
+
+```mermaid
+flowchart LR
+    U["Browser"] --> N["Nginx :8080<br/>fire-agent-frontend container"]
+    N -->|"static dist/ (base './')<br/>gzip · SPA try_files fallback"| U
+    N -->|"/api proxy backend:8000<br/>proxy_buffering off (SSE requirement)<br/>1800s read timeout"| B["FastAPI backend"]
+    N -->|"/tianditu tile proxy<br/>Referer stripped (prevents 403) · 1h cache"| T["Tianditu tiles"]
+```
+
+- **Container** (recommended, alongside backend compose): multi-stage `Dockerfile` — node:20-alpine build → nginx:alpine serving dist/ with healthcheck; compose service `fire-agent-frontend`, host port 8080 (127.0.0.1 only).
+- **Pure static hosting**: `npm run build` then serve `dist/` anywhere — but you must provide the `/api` reverse proxy with **buffering off** (SSE depends on it).
+
+## Related Documents
+
+| Document | Content |
+| --- | --- |
+| [整体实现.md](整体实现.md) | per-module per-function deep dive (CN) |
+| [docs/design/frontend-refactor-plan.md](docs/design/frontend-refactor-plan.md) | frontend engineering refactor plan |
+| [docs/安全加固方案.md](docs/安全加固方案.md) | security posture (CN) |
+| [docs/毕业论文（主册）](docs/基于多智能体协同的森林火险智能分析与预警平台设计与实现_毕业论文.md) · [frontend volume](docs/焰哨森林火险智能分析平台_毕业论文_前端分册.md) | thesis |
+| [Backend README](../fire_agent_back/README.en.md) | API & agent orchestration (EN) |
 
 ---
 
-## 8. Build & Deployment
-
-```bash
-npm run build        # production build → dist/
-npm run preview      # preview the build locally
-npm run lint         # oxlint + eslint
-```
-
-`base: './'` is set in `vite.config.js`, so the build works under any sub-path. `dist/` is ignored by `.gitignore` and does not travel with git; server deployments (e.g. BT panel) must rebuild inside the frontend directory on the server. Nginx example:
-
-```nginx
-server {
-    listen 80;
-    root /path/to/fire_agent_front/dist;
-    index index.html;
-
-    location / {
-        try_files $uri $uri/ /index.html;   # SPA fallback
-    }
-
-    location /api {
-        proxy_pass http://localhost:8000;
-        proxy_set_header Host $host;
-        proxy_buffering off;                # SSE must not be buffered
-        proxy_read_timeout 3600s;
-    }
-}
-```
-
-> SSE endpoints (`/agent/tasks/{id}/stream`, `/rag/ask/stream`) require unbuffered proxying; otherwise progress arrives in one burst.
-
----
-
-## 9. FAQ
-
-| Problem | Solution |
-| ------- | -------- |
-| Blank page / no data | Ensure the backend is up (`http://localhost:8000/health` returns ok); check DevTools; hard refresh |
-| Voice input does nothing | Grant microphone permission; use Chrome/Edge over `localhost` or HTTPS (`getUserMedia` requires a secure context) |
-| Speech playback fails | The backend needs a Bailian `LLM_API_KEY` (TTS primary path is Bailian, with AMD OmniVoice fallback); check backend TTS logs |
-| Redirected back to login | Check backend `JWT_SECRET` (production requires `ENV=production` and a random `JWT_SECRET` of at least 32 bytes; empty, weak or public placeholder values abort startup); clear `localStorage` (`fire_agent_token` / `fire_agent_user`) and sign in again |
-| Basemap missing | Replace `VITE_TIANDITU_KEY`; in dev ensure the `/tianditu` proxy works (referer is stripped) |
-| UI suddenly looks legacy | Check `localStorage.fire_agent_theme_v2`; set to `on` or remove it and refresh to restore v2 visuals |
-| Port in use | `npm run dev -- --port 5174`, and update backend `CORS_ORIGINS` |
-| Slow npm install | `npm config set registry https://registry.npmmirror.com` |
-| PDF yields no text | The backend's four-layer extraction (pdfplumber → pypdf → PyMuPDF → OCR) may have failed; check logs and `OCR_PROVIDER` |
-
----
-
-## 10. Version History
-
-### Post-v1.0.1 iterations (current code state)
-
-**Structural refactor**
-
-- Unified data layer: `api/http.js` kernel (`authFetch` / `parseJson` / `get·post·put·del` / `postFormWithProgress` / `postStream`); `utils/authFetch.js` inlined and removed; new `api/auth.js`, `api/dashboard.js`, `api/query.js`, `api/rag.js`, `api/agent.js`, `api/report.js`, `api/admin.js`, `api/vision.js`.
-- `components/` layering: `base/` (AppIcon / AppBadge / AppEmpty / AppIconButton / AppPanel / AppSectionTitle / AppSegmentedControl), `common/` (HistoryPanel / MarkdownView / SpeakButton / VoiceInputButton), `chart/`, `map/`.
-- Map migration: `components/map.vue` → `components/map/Map2D.vue`, `components/Map3D.vue` → `components/map/Map3D.vue`.
-- `views/` split into sub-components: dashboard 8, smart query 5, knowledge base 6, agent center 6, report center 2, admin 10; **no file exceeds 800 lines**.
-- `composables/`: `useTaskStream` (SSE), `useRiskAnalytics` (risk scoring / predicted GeoJSON), `useRequest`, `useResizeObserver`, `useCountUp`, `useThemeTokens`.
-- Navigation extracted to `router/navItems.js` (adminOnly filter + inline SVG icons).
-
-**Visual system v2 / v0**
-
-- New `src/style/theme-v2.css`: headers, cards, buttons, tables, hairlines, square badges, sunken surfaces; activated by `html.theme-v2`, rollback via `localStorage.fire_agent_theme_v2 = 'off'`.
-- Sidebar 48px → 72px (icon + 11px label); emoji/character buttons replaced with 20px linear SVG; metal gradients / glows / bounce removed; active state reduced to a 2px solid bar.
-- Admin, Agent Center, Knowledge Base, Report Center and Profile rebuilt against the v0 prototype.
-
-**Feature increments**
-
-- Knowledge base: full document text `GET /rag/documents/{id}/content`, PDF inline preview + original download `GET /rag/documents/{id}/file`, upload byte progress.
-- Lists: pagination and compact single-line layout for query history / Q&A history / report list.
-- Admin: five provider blocks (Bailian / AMD / LongCat / Ollama / coarena); AMD four capability classes (LLM / vision / speech / OCR) with one-click switching and chain annotations.
-
-**Security hardening**
-
-- SSE and auth: Agent progress moved to `fetch` + `Authorization` (`openTaskStream`) so the token never appears in the query string; JWTs now use a 15-hour sliding session (`X-Token-Refresh`), where only 15 consecutive idle hours require a re-login.
-- Uploads: size + extension + magic-byte validation in the backend.
-- Secrets and logs: `JWT_SECRET` startup self-check (production rejects empty / <32-byte / publicly known placeholder values); keys and tokens are redacted from logs and error messages.
-- Frontend: admin console links bind `:href` only for https URLs (blocks `javascript:`); dashboard data fetching goes through `authFetch` (a raw `fetch` previously made a 401 look like "local fallback data" forever).
-- Production (`ENV=production`) disables `/docs` and `/redoc`.
-
-**coarena probed free list & toast coverage (2026-11-17)**
-
-- Admin provider seg fixed to: AMD GPU Cloud → coarena → LongCat → local Ollama → Alibaba Bailian.
-- coarena quota labeling: no more misleading "list-price free" — unverified rows show "unverified" until a key is saved; after probing, a "N free today · verified <timestamp>" badge and a timestamped probed free-list label (GPT-6 Luna / Gemini 3.8 Flash / DeepSeek V4.1 Flash 1017) appear.
-- Toast feedback coverage across Smart Query / Knowledge Base / Agent Center: every action now shows an instant in-progress toast plus a result toast (query run, history echo/delete, CSV export, Q&A submit/finish, task create/delete/refresh, drawer manual refresh); root-caused and fixed `ui-polish.css` overriding `.el-message` `position:fixed`, which had pushed every toast off-screen.
-- Dashboard 3D map region focus: `Map3D.focusCity()` flies the camera to the target prefecture (1.2s), keeps its extrusion lifted and hides other prefectures' data bars to avoid occlusion; the dock "Yunnan" reset button is now available in both 2D/3D and restores camera, lift and all bars.
-
-**Interaction hardening & accessibility (2026-11-13)**
-
-- Smart query: empty parse results no longer raise a null pointer misreported as a network error; router guard fails closed on undecidable auth errors.
-- Agent Center: submit/retry locks for `Ctrl+Enter` and voice callbacks (previously bypassed button `disabled`); approval polling is unmounted safely.
-- Delete / clear-history actions uniformly confirm twice and report failures; report / log / document lists use request sequence numbers so stale responses never overwrite fresh results.
-- Map3D pauses frames when hidden or the tab is inactive; Map2D destroys instances and layer resources on unmount; the map toolbar uses native `button` + `menu` semantics (arrow keys / Esc / focus restore).
-- Streaming reports and RAG answers expose `aria-busy` with stage announcements so character-by-character output does not interrupt screen readers.
-
-### v1.0.1
-
-- **Agent Center**: v1.0.1 used `EventSource` for node-level progress (fallback to task detail on disconnect; later hardening switched to `fetch` + `Authorization`); HITL approval gate (draft pauses → approve / edit / reject → resume finalizes the report); server-persisted task history with full replay; `report_delta` streaming report rendering; capability panel.
-- **3D dashboard**: Three.js digital twin — extruded polygons + light-sweep shader + bezier flight lines + rotating rings + rising light columns + CSS2D labels; screen-space clustered fire columns (40px greedy clustering mirrored from the 2D OL cluster, 120ms wheel debounce, base columns keep all 16 prefectures visible); ExtrudeGeometry base pads close boundary cracks; light/dark themes; entry dive, hover lift, `city-click`.
-- **Dual theme system**: `stores/theme.js` + `style/gis-theme.css` tokens + `utils/themeTokens.js`.
-- **End-to-end voice**: `utils/speech.js` (Web Audio PCM→WAV ASR + TTS playback) wired into the dashboard AI rail, smart query, knowledge base, agent center and report center.
-- **Report Center**: type filter + badges, model badge (`llm_model` first, provider fallback), user soft delete / admin soft delete.
-- **Knowledge Base**: `/rag/ask/stream` streaming Q&A with non-streaming fallback.
-- **Smart Query**: server-persisted query history (dedup by text).
-- **Admin**: AMD `tokenfactory` live catalog, Bailian free-tier catalog (5 classes) + quota snapshot, config save writes `.env` and hot-reloads, masked API keys, 30s log polling.
-- **Profile**: new `/profile` route.
-- Backend same version: SSE orchestration, HITL interrupt/resume, rerank, MCP weather tool, PostgresStore memory, Langfuse observability, golden-set regression, Docker delivery.
-
-### v1.0.0
-
-Initial release: login/register / 2D dashboard / smart query / knowledge-base RAG / basic agent center / report center / basic admin.
-
----
-
-*Developer: wjl (19136220923@163.com) · Frontend: https://gitee.com/WJLGraph/Fire_agent_front · Backend: https://gitee.com/WJLGraph/Fire_agent_back*
-</content>
+**License**: for coursework and learning use only.
