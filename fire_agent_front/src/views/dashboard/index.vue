@@ -348,6 +348,8 @@ const handleSearch = () => {
         mapRef.value.highlightCity(cityFeature)
         ElMessage.success({ message: `已定位到 ${cityFeature.properties.name}`, duration: 1800 })
       }
+      // 3D 地图同源联动：相机飞向该州市并短时抬升（隐藏时也写入，切回 3D 即见定位视角）
+      map3dRef.value?.focusCity(searchCity.value)
     } else {
       ElMessage.warning({ message: '未找到该城市，请检查输入', duration: 2000 })
     }

@@ -41,7 +41,7 @@ export function fetchLogs() {
 
 /**
  * GET /admin/llm/models — 可用模型目录
- * @param {'aliyun'|'amd'|'longcat'} provider
+ * @param {'aliyun'|'amd'|'ollama'|'longcat'|'coarena'} provider
  */
 export function fetchLlmModels(provider) {
   return get(`${BASE}/llm/models?provider=${provider}`)

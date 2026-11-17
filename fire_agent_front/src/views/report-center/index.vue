@@ -17,6 +17,7 @@ import BackHomeButton from '@/components/base/BackHomeButton.vue'
 import { ref, onMounted, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { fetchList, fetchDetailRaw, remove, exportRaw } from '@/api/report'
+import { useRequest } from '@/composables/useRequest'
 import { speakText, cleanupSpeech } from '@/utils/speech'
 import { REPORT_TYPE_OPTIONS as typeOptions } from '@/utils/reportMeta'
 import ReportListPanel from './ReportListPanel.vue'
@@ -25,66 +26,57 @@ import ReportDetailPanel from './ReportDetailPanel.vue'
 // ====== 列表状态 ======
 const reports = ref([])
 const total = ref(0)
-const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(6)
 const reportType = ref('') // '' | daily | weekly | monthly | special
 
 // ====== 详情状态 ======
 const currentReport = ref(null)
-const detailLoading = ref(false)
-const detailError = ref('') // 详情加载错误（404 / 请求失败）
-let detailSeq = 0 // 请求序号：快速切换报告时丢弃过期响应，防竞态覆盖
 
-// ====== 拉取列表 ======
-const fetchReports = async () => {
-  loading.value = true
-  try {
-    const json = await fetchList({
-      page: page.value,
-      page_size: pageSize.value,
-      report_type: reportType.value,
-    })
-    if (json.code === 200) {
-      reports.value = json.data.items || []
-      total.value = json.data.total || 0
-    }
-  } catch (e) {
-    ElMessage.error('加载报告列表失败: ' + e.message)
-  } finally {
-    loading.value = false
-  }
-}
-
-// ====== 拉取详情 ======
-const fetchDetail = async (id) => {
-  const seq = ++detailSeq // 本次请求序号
-  detailLoading.value = true
-  detailError.value = ''
-  try {
-    const res = await fetchDetailRaw(id)
-    if (seq !== detailSeq) return // 已被更新的请求取代，丢弃本次结果
-    if (res.status === 404) {
-      currentReport.value = null
-      detailError.value = '报告不存在或无权限查看'
-      return
-    }
-    const json = await res.json().catch(() => ({}))
-    if (seq !== detailSeq) return
-    if (json.code === 200 && json.data) {
-      currentReport.value = json.data
-    } else {
-      currentReport.value = null
-      detailError.value = json.detail || json.message || '加载详情失败'
-    }
-  } catch (e) {
-    if (seq !== detailSeq) return
+// 列表与详情各持一条竞态序号：快速切类型/翻页/点报告时，过期响应不得覆盖新结果
+const { loading, seq: listSeq, run: runList } = useRequest({
+  onError: (e) => ElMessage.error('加载报告列表失败: ' + e.message),
+})
+const { loading: detailLoading, error: detailError, seq: detailSeq, run: runDetail } = useRequest({
+  onError: (e, mySeq) => {
+    if (mySeq !== detailSeq.value) return
     currentReport.value = null
     detailError.value = '加载详情失败：' + e.message
-  } finally {
-    if (seq === detailSeq) detailLoading.value = false
+  },
+})
+
+// ====== 拉取列表 ======
+const fetchReports = () => runList(async (mySeq) => {
+  const json = await fetchList({
+    page: page.value,
+    page_size: pageSize.value,
+    report_type: reportType.value,
+  })
+  if (mySeq !== listSeq.value) return
+  if (json.code === 200) {
+    reports.value = json.data.items || []
+    total.value = json.data.total || 0
   }
-}
+})
+
+// ====== 拉取详情 ======
+const fetchDetail = (id) => runDetail(async (mySeq) => {
+  const res = await fetchDetailRaw(id)
+  if (mySeq !== detailSeq.value) return // 已被更新的请求取代，丢弃本次结果
+  if (res.status === 404) {
+    currentReport.value = null
+    detailError.value = '报告不存在或无权限查看'
+    return
+  }
+  const json = await res.json().catch(() => ({}))
+  if (mySeq !== detailSeq.value) return
+  if (json.code === 200 && json.data) {
+    currentReport.value = json.data
+  } else {
+    currentReport.value = null
+    detailError.value = json.detail || json.message || '加载详情失败'
+  }
+})
 
 // ====== 选择报告 ======
 const selectReport = async (item) => {

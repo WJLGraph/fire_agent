@@ -11,6 +11,7 @@ export const PROVIDER_NAMES = {
   amd: 'AMD GPU Cloud',
   ollama: '本地 Ollama',
   longcat: 'LongCat',
+  coarena: 'coarena',
 }
 
 /**

@@ -1,6 +1,6 @@
 # FlameSentry · Smart Fire-Risk Early Warning & Multi-Agent Collaboration Platform — Backend (fire_agent_back)
 
-> **Current version**: v1.0.1 (including post-v1.0.1 iterations: LongCat integration / AMD GPU Cloud four capability classes / knowledge-base full text & original files / startup self-healing / AgentGauntlet red teaming / security hardening & streaming reliability — see [13. Version History](#13-version-history))
+> **Current version**: v1.0.1 (including post-v1.0.1 iterations: LongCat integration / AMD GPU Cloud four capability classes / knowledge-base full text & original files / startup self-healing / AgentGauntlet red teaming / security hardening & streaming reliability / coarena integration & detailed config-change logs — see [13. Version History](#13-version-history))
 > This repository is the backend of "FlameSentry — Smart Fire-Risk Early Warning & Multi-Agent Collaboration Platform" (deployed name: **焰哨多Agent与可视化平台**), built with **FastAPI + PostgreSQL/PostGIS + LangChain/LangGraph**.
 > Frontend: [fire_agent_front](https://gitee.com/WJLGraph/Fire_agent_front) (Vue 3 + Vite + OpenLayers + Three.js)
 > **Live demo**: https://wjl2004.ffuf.cn/ or https://8.156.67.47/login
@@ -50,7 +50,7 @@ An agent-driven fire-risk analysis service: it accepts natural-language tasks �
 │ File storage (KB_UPLOAD_DIR originals) / recognition images   │
 └──────────────────────────────────────────────────────────────┘
         │                    │                    │
-   Alibaba Bailian      AMD GPU Cloud        Ollama / LongCat
+   Alibaba Bailian      AMD GPU Cloud        Ollama / LongCat / coarena
    (LLM/Embedding/      (text/vision/         (local or third-party
     Vision/ASR/TTS)      speech/ocr)            OpenAI-compatible)
 ```
@@ -59,7 +59,7 @@ An agent-driven fire-risk analysis service: it accepts natural-language tasks �
 
 - **Multi-agent orchestration**: LangGraph `StateGraph` with 8 nodes, parallel fan-out/join, reflection retries, report review loop and HITL interrupt/resume.
 - **Streaming delivery**: agent task SSE node-level progress + report deltas; RAG Q&A SSE typewriter.
-- **Four LLM providers**: unified `llm_invoker` with retry / circuit breaker / provider-chain fallback / rule-based fallback.
+- **Five LLM providers**: unified `llm_invoker` with retry / circuit breaker / provider-chain fallback / rule-based fallback.
 - **AMD four capability classes**: LLM / vision / speech / OCR, switchable from the admin UI.
 - **Knowledge base**: four-layer PDF extraction + Chinese-aware chunking + hybrid retrieval + rerank + Adaptive RAG + full-text and original-file endpoints.
 - **Observability & quality**: Langfuse tracing, golden-set regression evaluation, AgentGauntlet chaos injection.
@@ -79,7 +79,7 @@ An agent-driven fire-risk analysis service: it accepts natural-language tasks �
 | Driver | psycopg[binary] | 3.3.6 | PostgreSQL connection |
 | Orchestration | langgraph | 0.2.64 | StateGraph / interrupt / checkpointer |
 | LLM framework | langchain | 0.3.17 | Prompts / tools / callbacks |
-| OpenAI compatible | langchain-openai | 0.3.0 | AMD / LongCat / Ollama |
+| OpenAI compatible | langchain-openai | 0.3.0 | AMD / LongCat / Ollama / coarena |
 | Bailian SDK | dashscope | 1.27.7 | Bailian LLM / Embedding / ASR / TTS |
 | Checkpoint | langgraph-checkpoint-postgres | 2.0.15 | PostgresSaver (falls back to MemorySaver) |
 | PDF | pdfplumber / pypdf / PyMuPDF | — | Three extraction layers |
@@ -243,7 +243,7 @@ Base path `/api/v1`. **Every endpoint except `/`, `/health`, `/auth/login`, `/au
 | POST | `/admin/config` | Save config (writes `.env` + `setattr` hot reload, skips masked values) |
 | POST | `/admin/test/db` | Database connection test |
 | POST | `/admin/test/llm` | Real LLM invoke test |
-| GET | `/admin/llm/models?provider=` | Model catalog (`aliyun\|amd\|ollama\|longcat`) |
+| GET | `/admin/llm/models?provider=` | Model catalog (`aliyun\|amd\|ollama\|longcat\|coarena`) |
 | GET | `/admin/bailian/quota` | Bailian free-tier quota snapshot |
 | GET | `/admin/status` | System status (DB / LLM / models / 6 agents) |
 | GET | `/admin/logs?limit=` | Logs (200-entry ring buffer) |
@@ -372,7 +372,7 @@ running → awaiting_approval → running → completed
 
 ## 7. LLM Access & Degradation
 
-### 7.1 Four providers
+### 7.1 Five providers
 
 | Provider | Config | Default model | Notes |
 | -------- | ------ | ------------- | ----- |
@@ -380,14 +380,15 @@ running → awaiting_approval → running → completed
 | AMD GPU Cloud | `AMD_API_KEY` / `AMD_API_BASE` | `DeepSeek-V4-Flash` | OpenAI-compatible; four capability classes |
 | Ollama | `OLLAMA_API_BASE` | `qwen2.5:7b` | Local deployment |
 | LongCat | `LONGCAT_API_KEY` / `LONGCAT_API_BASE` | `LongCat-2.5-Preview` | OpenAI-compatible; static catalog + `/models` validation |
+| coarena | `COARENA_API_KEY` / `COARENA_API_BASE` | `gemini-3-8-flash` | OpenAI-compatible; keyless live catalog; the free list must be probed with the account key (all catalog prices show 0) |
 
-`ACTIVE_LLM_PROVIDER=aliyun|amd|ollama|longcat` selects the primary provider.
+`ACTIVE_LLM_PROVIDER=aliyun|amd|ollama|longcat|coarena` selects the primary provider.
 
 ### 7.2 Unified `llm_invoker`
 
 - **Retry**: exponential backoff 1s / 2s / 4s, up to 3 attempts.
 - **Circuit breaker**: 3 consecutive failures → 60s cooldown (`_Breaker`, exposed via `breaker_status()`).
-- **Fallback chain**: active provider first, then `aliyun → amd → ollama → longcat`.
+- **Fallback chain**: active provider first, then `aliyun → amd → ollama → longcat → coarena`.
 - **Rule fallback**: keyword/template logic when all providers fail, so tasks never hard-fail.
 - **Audit**: returns `provider` / `model` / `tokens` / `degraded`, persisted on tasks and reports.
 - Public functions: `invoke_llm`, `invoke_structured`, `stream_llm`.
@@ -406,6 +407,7 @@ running → awaiting_approval → running → completed
 - **Bailian**: built-in `BAILIAN_FREE_MODELS` (5 categories, 30+ models) + live free-tier validation; `MODEL_CATEGORIES` / `BAILIAN_CONSOLE_URLS`; ordering free-first → longer validity → current → verified.
 - **AMD**: `app/core/amd_directory.py` crawls `developer.amd.com.cn` tokenfactory live (bootstrap POST + templates GET + per-card detail); capability keys `text/vision/speech/ocr`; tier mapping `dedicated` / no badge → `paid`, `limited` → `limited_free`, `free` → `free`; no cache, empty list on failure.
 - **LongCat**: static `LONGCAT_MODELS` (`LongCat-2.5-Preview`, `LongCat-2.0`) + `/models` validation.
+- **coarena**: `fetch_coarena_directory()` pulls `GET {base}/models` live without a key, but every model in the catalog shows pricing `"0"` — **list price ≠ free-tier eligibility**; the real free list is provisioned per account. `probe_coarena_free_tier()` probes with `max_tokens=1` calls (200 = free-usable, 402 = paid, 429 = free quota exhausted) and short-circuits once a 402 message ("Free accounts can use …") reveals the full list (max 6 probes). Probed free trio: **GPT-6 Luna (`gpt-6-luna`) / Gemini 3.8 Flash (`gemini-3-8-flash`) / DeepSeek V4.1 Flash 1017 (`deepseek-v4-1-flash-1017`)** — each 128K context / 16K output with vision, tools, JSON schema and reasoning efforts. The API also returns `free_verified_at` (probe timestamp) and `free_names`, rendered as a timestamped "probed free list" label in admin. `fetch_coarena_limits()` passes through `GET {base}/limits` (keyed) for today's usage. Free quota resets daily at 00:00 UTC; rate limit 30 req/min, 2 concurrent. Anthropic-protocol base: `https://coarena.ai/api`.
 - **Ollama**: `/models` listing only.
 - One-click switch: `POST /admin/config` writes `.env` and hot-reloads via `setattr`, no restart needed.
 
@@ -492,7 +494,7 @@ uvicorn app.main:app --reload --port 8000
 | `CORS_ORIGINS` | `["http://localhost:5173","http://localhost:4173"]` | JSON array; must include the real frontend origin |
 | `DATABASE_URL` | `postgresql://postgres:postgres@localhost:5432/fire_agent` | PostGIS database |
 | `AMAP_KEY` | empty | AMap weather / MCP |
-| `ACTIVE_LLM_PROVIDER` | `aliyun` | `aliyun` / `amd` / `ollama` / `longcat` |
+| `ACTIVE_LLM_PROVIDER` | `aliyun` | `aliyun` / `amd` / `ollama` / `longcat` / `coarena` |
 | `LLM_API_KEY` / `LLM_API_BASE` | empty / Bailian default | Bailian |
 | `LLM_MODEL` | `qwen-plus` | Primary LLM |
 | `EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash` | Always Bailian |
@@ -503,6 +505,7 @@ uvicorn app.main:app --reload --port 8000
 | `AMD_API_KEY` / `AMD_API_BASE` / `AMD_MODEL` | empty / `https://developer.amd.com.cn/radeon/v1` / `DeepSeek-V4-Flash` | AMD GPU Cloud |
 | `OLLAMA_API_BASE` / `OLLAMA_MODEL` | `http://localhost:11434/v1` / `qwen2.5:7b` | Ollama |
 | `LONGCAT_API_KEY` / `LONGCAT_API_BASE` / `LONGCAT_MODEL` | empty / `https://api.longcat.chat/openai` / `LongCat-2.5-Preview` | LongCat |
+| `COARENA_API_KEY` / `COARENA_API_BASE` / `COARENA_MODEL` | empty / `https://coarena.ai/api/v1` / `gemini-3-8-flash` | coarena (Anthropic base `https://coarena.ai/api`) |
 | `QWEN3_8_*` | — | qwen3-8 time window |
 | `KB_UPLOAD_DIR` | `data/knowledge_base` | KB original files |
 | `KB_CHUNK_SIZE` / `KB_CHUNK_OVERLAP` | `500` / `50` | Chunking |
@@ -575,6 +578,8 @@ docker compose --profile langfuse up -d --build
 **LLM & capability expansion**
 
 - New **LongCat** provider: `LONGCAT_API_KEY` / `LONGCAT_API_BASE` / `LONGCAT_MODEL`; `llm_invoker` chain extended to four providers; admin static catalog + `/models` validation.
+- New **coarena** provider: `COARENA_API_KEY` / `COARENA_API_BASE` / `COARENA_MODEL`; fallback chain extended to five providers; keyless live model catalog + 1-token probing of the account-scoped daily-free list (all catalog prices are 0, so the 402 message is authoritative) + `/limits` usage passthrough; one-click model switch in admin.
+- **Detailed config-change logs**: `POST /admin/config` logs each change as "Chinese field label: old → new" (keys masked, booleans as on/off, providers as display names); no-op saves log "no changes". The frontend refetches run logs immediately after save/switch.
 - **AMD GPU Cloud four capability classes**: catalog crawl covers `text` / `vision` / `speech` / `ocr`, with free / limited-free / paid tiers.
 - New `TTS_PROVIDER` (Bailian failure auto-falls back to AMD OmniVoice `/audio/speech`), `OCR_PROVIDER` (AMD `MinerU2.5-Pro` → local RapidOCR).
 - TTS errors propagate arrears code + message.

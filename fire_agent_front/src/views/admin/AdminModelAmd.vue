@@ -13,6 +13,7 @@ import { updateConfig, fetchLlmModels } from '@/api/admin'
 
 const props = defineProps({
   configForm: { type: Object, required: true },
+  saving: { type: Boolean, default: false },
 })
 const emit = defineEmits(['refresh-status', 'save'])
 
@@ -36,6 +37,8 @@ const qwen3_8Status = computed(() => {
 // ====== AMD GPU Cloud 模型列表（动态获取 + 计费层级） ======
 const amdModelList = ref(null) // { fetch_ok, available_count, current_model, models, key_info }
 const loadingAmdModels = ref(false)
+// 正在切换的模型 id：行按钮请求期间禁用并显示「切换中」，避免连点与无反馈窗口
+const applying = ref(null)
 const amdCategory = ref('text') // 分类 Tab：text/vision/speech/ocr
 
 // 能力类型 Tab（与官方 tokenfactory 徽标一致：LLM/VLM/TTS/OCR）
@@ -117,6 +120,8 @@ const tierTag = (tier) => ({
 // speech→tts_provider='amd'+TTS_MODEL（语音播报走 AMD）；
 // ocr→ocr_provider='amd'+OCR_MODEL（知识库扫描件识别走 AMD MinerU）
 const applyAmdModel = async (mid, category = 'text') => {
+  if (applying.value) return
+  applying.value = mid
   const chain = categoryChainHint[category] || '系统调用'
   let payload
   if (category === 'vision') {
@@ -163,6 +168,8 @@ const applyAmdModel = async (mid, category = 'text') => {
     }
   } catch {
     ElMessage.error('切换失败')
+  } finally {
+    applying.value = null
   }
 }
 </script>
@@ -174,7 +181,7 @@ const applyAmdModel = async (mid, category = 'text') => {
       <span class="amk-hd__t">AMD GPU Cloud 配置</span>
       <span class="amk-bdg amk-bdg--accent">对话 · 视觉 · 播报 · OCR 四链路</span>
       <span class="amk-sp"></span>
-      <button class="amk-btn" title="保存本卡配置到后端 .env 并热生效" @click="$emit('save')">保存配置</button>
+      <button class="amk-btn" title="保存本卡配置到后端 .env 并热生效" :disabled="saving" @click="$emit('save')">{{ saving ? '保存中…' : '保存配置' }}</button>
       <span class="amk-hd__d amk-mono">RADEON V1</span>
     </div>
     <div class="amk-bd">
@@ -293,10 +300,10 @@ const applyAmdModel = async (mid, category = 'text') => {
                   <span>
                     <button
                       class="amk-btn amk-btn--primary"
-                      :disabled="row.is_current || !appliableCategories.includes(row.category)"
+                      :disabled="row.is_current || !appliableCategories.includes(row.category) || applying === row.id"
                       @click="applyAmdModel(row.id, row.category)"
                     >
-                      {{ row.is_current ? '使用中' : '使用' }}
+                      {{ applying === row.id ? '切换中…' : (row.is_current ? '使用中' : '使用') }}
                     </button>
                   </span>
                 </el-tooltip>
@@ -304,11 +311,11 @@ const applyAmdModel = async (mid, category = 'text') => {
                   v-if="row.also_text"
                   class="amk-btn"
                   style="margin-left: 6px"
-                  :disabled="amdModelList?.key_info?.current_model === row.id"
+                  :disabled="amdModelList?.key_info?.current_model === row.id || applying === row.id"
                   title="多模态 VLM：设为系统对话 / 报告生成模型（写 AMD_MODEL 热生效）"
                   @click="applyAmdModel(row.id, 'text')"
                 >
-                  {{ amdModelList?.key_info?.current_model === row.id ? '对话使用中' : '设为对话' }}
+                  {{ applying === row.id ? '切换中…' : (amdModelList?.key_info?.current_model === row.id ? '对话使用中' : '设为对话') }}
                 </button>
               </template>
             </el-table-column>

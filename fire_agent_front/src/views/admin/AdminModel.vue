@@ -2,7 +2,7 @@
 /**
  * 系统管理 · 模型接入 Tab
  *
- * 阶段 4f：按「提供商区块」拆分为 4 个子组件（阿里云 / AMD / Ollama / LongCat），
+ * 阶段 4f：按「提供商区块」拆分为 5 个子组件（阿里云 / AMD / Ollama / LongCat / coarena），
  *          本文件只保留提供商切换、知识库参数、保存与连接测试（跨提供商的公共部分）。
  *
  * configForm 是父组件传入的 reactive 对象：
@@ -17,6 +17,7 @@ import AdminModelAliyun from './AdminModelAliyun.vue'
 import AdminModelAmd from './AdminModelAmd.vue'
 import AdminModelOllama from './AdminModelOllama.vue'
 import AdminModelLongcat from './AdminModelLongcat.vue'
+import AdminModelCoarena from './AdminModelCoarena.vue'
 
 const props = defineProps({
   configForm: { type: Object, required: true },
@@ -25,7 +26,10 @@ const props = defineProps({
 const emit = defineEmits(['refresh-status', 'refresh-config'])
 
 // ====== 保存配置 ======
+const saving = ref(false)
 const saveConfig = async () => {
+  if (saving.value) return
+  saving.value = true
   const payload = {
     active_provider: props.configForm.active_provider,
     // 阿里云字段
@@ -45,13 +49,20 @@ const saveConfig = async () => {
     longcat_api_key: props.configForm.longcat_api_key.trim() || null,
     longcat_api_base: props.configForm.longcat_api_base.trim() || null,
     longcat_model: props.configForm.longcat_model.trim() || null,
+    // coarena 字段
+    coarena_api_key: props.configForm.coarena_api_key.trim() || null,
+    coarena_api_base: props.configForm.coarena_api_base.trim() || null,
+    coarena_model: props.configForm.coarena_model.trim() || null,
     // 知识库
     kb_chunk_size: Number(props.configForm.kb_chunk_size),
     kb_chunk_overlap: Number(props.configForm.kb_chunk_overlap),
     kb_top_k: Number(props.configForm.kb_top_k),
   }
+  // 点击瞬间即弹进行中提示窗（常驻到请求结束），慢网络下也不会「点了没反应」
+  const pending = ElMessage({ message: '正在保存模型/知识库配置…', type: 'info', duration: 0 })
   try {
     const json = await updateConfig(payload)
+    pending.close()
     if (json.code === 200) {
       ElMessage.success('模型/知识库配置已保存')
       emit('refresh-config')
@@ -60,7 +71,10 @@ const saveConfig = async () => {
       ElMessage.error('保存失败')
     }
   } catch {
+    pending.close()
     ElMessage.error('保存失败')
+  } finally {
+    saving.value = false
   }
 }
 
@@ -69,12 +83,18 @@ const testLlm = ref(null)
 const testing = ref(false)
 
 const testLlmConn = async () => {
+  if (testing.value) return
   testing.value = true
   testLlm.value = null
   try {
     const res = await testLlmApi()
     const json = await res.json()
     testLlm.value = json.data
+    // 提示窗即时反馈：结果行之外再给一条 toast，避免视线不在结果行时以为没反应
+    if (json.data?.ok) ElMessage.success('模型连接测试通过')
+    else ElMessage.error(`连接测试失败：${json.data?.detail || '未知原因'}`)
+  } catch {
+    ElMessage.error('连接测试请求失败')
   } finally {
     testing.value = false
   }
@@ -90,10 +110,11 @@ const testLlmConn = async () => {
         <span class="amk-hd__d">四类能力（对话 / 视觉 / 播报 / OCR）均可独立指定提供商</span>
         <span class="amk-sp"></span>
         <div class="amk-seg">
-          <button class="amk-seg__i" :class="{ 'is-on': configForm.active_provider === 'aliyun' }" @click="configForm.active_provider = 'aliyun'">阿里云（百炼）</button>
           <button class="amk-seg__i" :class="{ 'is-on': configForm.active_provider === 'amd' }" @click="configForm.active_provider = 'amd'">AMD GPU Cloud</button>
-          <button class="amk-seg__i" :class="{ 'is-on': configForm.active_provider === 'ollama' }" @click="configForm.active_provider = 'ollama'">本地 Ollama</button>
+          <button class="amk-seg__i" :class="{ 'is-on': configForm.active_provider === 'coarena' }" @click="configForm.active_provider = 'coarena'">coarena</button>
           <button class="amk-seg__i" :class="{ 'is-on': configForm.active_provider === 'longcat' }" @click="configForm.active_provider = 'longcat'">LongCat</button>
+          <button class="amk-seg__i" :class="{ 'is-on': configForm.active_provider === 'ollama' }" @click="configForm.active_provider = 'ollama'">本地 Ollama</button>
+          <button class="amk-seg__i" :class="{ 'is-on': configForm.active_provider === 'aliyun' }" @click="configForm.active_provider = 'aliyun'">阿里云（百炼）</button>
         </div>
       </div>
     </div>
@@ -102,23 +123,34 @@ const testLlmConn = async () => {
     <AdminModelAliyun
       v-if="configForm.active_provider === 'aliyun'"
       :config-form="configForm"
+      :saving="saving"
       @save="saveConfig"
       @refresh-status="emit('refresh-status')"
     />
     <AdminModelAmd
       v-if="configForm.active_provider === 'amd'"
       :config-form="configForm"
+      :saving="saving"
       @save="saveConfig"
       @refresh-status="emit('refresh-status')"
     />
     <AdminModelOllama
       v-if="configForm.active_provider === 'ollama'"
       :config-form="configForm"
+      :saving="saving"
       @save="saveConfig"
     />
     <AdminModelLongcat
       v-if="configForm.active_provider === 'longcat'"
       :config-form="configForm"
+      :saving="saving"
+      @save="saveConfig"
+      @refresh-status="emit('refresh-status')"
+    />
+    <AdminModelCoarena
+      v-if="configForm.active_provider === 'coarena'"
+      :config-form="configForm"
+      :saving="saving"
       @save="saveConfig"
       @refresh-status="emit('refresh-status')"
     />
@@ -129,9 +161,9 @@ const testLlmConn = async () => {
         <span class="kb-ans__t">知识库参数</span>
         <span class="sq-panel__sp"></span>
         <button class="vbtn vbtn--ghost" :disabled="testing" @click="testLlmConn">
-          测试{{ configForm.active_provider === 'amd' ? ' AMD' : (configForm.active_provider === 'ollama' ? ' Ollama' : (configForm.active_provider === 'longcat' ? ' LongCat' : '')) }}连接
+          测试{{ configForm.active_provider === 'amd' ? ' AMD' : (configForm.active_provider === 'ollama' ? ' Ollama' : (configForm.active_provider === 'longcat' ? ' LongCat' : (configForm.active_provider === 'coarena' ? ' coarena' : ''))) }}连接
         </button>
-        <button class="vbtn vbtn--primary" @click="saveConfig">保存模型配置</button>
+        <button class="vbtn vbtn--primary" :disabled="saving" @click="saveConfig">{{ saving ? '保存中…' : '保存模型配置' }}</button>
       </div>
       <div class="kb-ans__bd" style="padding:0">
         <div class="pf-row">

@@ -3,6 +3,7 @@
  * 系统管理 · 数据源 Tab — v0 kb-ans 面板 + 发丝行同构
  */
 import { ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { testDatabase as testDatabaseApi } from '@/api/admin'
 
 defineProps({
@@ -16,15 +17,26 @@ const testDb = ref(null) // { ok, detail } | null
 const testing = ref(false)
 
 const testDatabase = async () => {
+  if (testing.value) return
   testing.value = true
   testDb.value = null
   try {
     const res = await testDatabaseApi()
     const json = await res.json()
     testDb.value = json.data
+    if (json.data?.ok) ElMessage.success('数据库连接正常')
+    else ElMessage.error(`数据库连接失败：${json.data?.detail || '未知原因'}`)
+  } catch {
+    ElMessage.error('数据库连接测试请求失败')
   } finally {
     testing.value = false
   }
+}
+
+// 刷新状态：提示窗即时告知动作已触发（结果由顶栏徽标与失败 toast 呈现）
+const refreshStatus = () => {
+  emit('refresh-status')
+  ElMessage.info('正在刷新系统状态…')
 }
 </script>
 
@@ -34,7 +46,7 @@ const testDatabase = async () => {
       <div class="kb-ans__hd">
         <span class="kb-ans__t">数据源配置</span>
         <span class="sq-panel__sp"></span>
-        <button class="vbtn vbtn--ghost" @click="emit('refresh-status')">
+        <button class="vbtn vbtn--ghost" @click="refreshStatus">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/><path d="M16.5 3.5v3h-3"/></svg>
           刷新状态
         </button>

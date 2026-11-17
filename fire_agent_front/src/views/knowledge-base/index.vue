@@ -26,6 +26,7 @@ import {
   clearHistory as clearHistoryApi,
 } from '@/api/rag'
 import { useKbQa, cancelKbTask } from '@/composables/useKbQa'
+import { useRequest } from '@/composables/useRequest'
 import { recordState, startRecord, cleanupSpeech } from '@/utils/speech'
 import KbDocsPanel from './KbDocsPanel.vue'
 import KbDocReader from './KbDocReader.vue'
@@ -35,7 +36,8 @@ import KbTaskProcessDrawer from './KbTaskProcessDrawer.vue'
 
 // ====== 文档管理 ======
 const documents = ref([])
-const loadingDocs = ref(false)
+// 上传/删除后都会重拉列表，与手动刷新可能重叠：序号丢弃过期响应
+const { loading: loadingDocs, seq: docsSeq, run: runDocs } = useRequest()
 const uploadLoading = ref(false)
 // 上传进度：null=空闲；{ percent, phase: 'upload'|'process', filename }
 const uploadProgress = ref(null)
@@ -72,19 +74,13 @@ const closeDocReader = () => {
   docReader.value = { title: '', content: '', chunks: 0, loading: false, error: '', docId: null, fileType: '' }
 }
 
-const fetchDocuments = async () => {
-  loadingDocs.value = true
-  try {
-    const json = await fetchDocumentsApi()
-    if (json.code === 200) {
-      documents.value = json.data || []
-    }
-  } catch {
-    // 静默失败
-  } finally {
-    loadingDocs.value = false
+const fetchDocuments = () => runDocs(async (mySeq) => {
+  const json = await fetchDocumentsApi()
+  if (mySeq !== docsSeq.value) return
+  if (json.code === 200) {
+    documents.value = json.data || []
   }
-}
+}, { silent: true })
 
 const handleUpload = async (file) => {
   uploadLoading.value = true
@@ -133,6 +129,8 @@ const handleDelete = async (doc) => {
     if (json.code === 200) {
       ElMessage.success('删除成功')
       await fetchDocuments()
+    } else {
+      ElMessage.error(json.detail || json.message || '删除失败')
     }
   } catch {
     // 取消删除
@@ -191,6 +189,7 @@ const handleHistoryClick = async (item) => {
     const json = await fetchHistoryDetail(item.id)
     if (json.code === 200 && json.data.result) {
       answerResult.value = json.data.result
+      ElMessage.success('已回显该历史问答的结果')
       return
     }
   } catch {
@@ -201,25 +200,41 @@ const handleHistoryClick = async (item) => {
 }
 
 const deleteHistoryItem = async (item) => {
+  const ok = await ElMessageBox.confirm(
+    `确定删除这条问答记录？删除后不可恢复。`, '删除记录',
+    { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger', cancelButtonText: '取消' },
+  ).then(() => true).catch(() => false)
+  if (!ok) return
   try {
     const json = await deleteHistoryItemApi(item.id)
-    if (json.code === 200) {
-      askHistory.value = askHistory.value.filter(h => h.id !== item.id)
+    if (json.code !== 200) {
+      ElMessage.error(json.detail || json.message || '删除失败')
+      return
     }
-  } catch {
-    /* 静默 */
+    askHistory.value = askHistory.value.filter(h => h.id !== item.id)
+    ElMessage.success('记录已删除')
+  } catch (e) {
+    ElMessage.error('删除失败: ' + e.message)
   }
 }
 
 const clearHistory = async () => {
+  if (!askHistory.value.length) return
+  const ok = await ElMessageBox.confirm(
+    `确定清空全部 ${askHistory.value.length} 条问答历史？清空后不可恢复。`, '清空历史',
+    { type: 'warning', confirmButtonText: '清空', confirmButtonClass: 'el-button--danger', cancelButtonText: '取消' },
+  ).then(() => true).catch(() => false)
+  if (!ok) return
   try {
     const json = await clearHistoryApi()
-    if (json.code === 200) {
-      askHistory.value = []
-      ElMessage.success('历史已清空')
+    if (json.code !== 200) {
+      ElMessage.error(json.detail || json.message || '清空失败')
+      return
     }
-  } catch {
-    /* 静默 */
+    askHistory.value = []
+    ElMessage.success('历史已清空')
+  } catch (e) {
+    ElMessage.error('清空失败: ' + e.message)
   }
 }
 

@@ -4,6 +4,7 @@
  *
  * agentForm 是父组件传入的 reactive 对象（与「模型接入」Tab 的 fetchConfig 回填共用同一份）。
  */
+import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { updateConfig } from '@/api/admin'
 
@@ -14,20 +15,43 @@ const props = defineProps({
 const emit = defineEmits(['refresh-config'])
 
 // ====== 保存 Agent 参数 ======
+const saving = ref(false)
 const saveAgent = async () => {
+  if (saving.value) return
+  saving.value = true
+  // 点击瞬间即弹进行中提示窗（常驻到请求结束），慢网络下也不会「点了没反应」
+  const pending = ElMessage({ message: '正在保存 Agent 参数…', type: 'info', duration: 0 })
   try {
     const json = await updateConfig({
       orchestrator_temperature: Number(props.agentForm.orchestrator_temperature),
       report_temperature: Number(props.agentForm.report_temperature),
       max_agents: Number(props.agentForm.max_agents),
+      // 后端字段名为 agent_require_approval（GET 回显时叫 require_approval）
+      agent_require_approval: Boolean(props.agentForm.require_approval),
+      llm_stream_enabled: Boolean(props.agentForm.llm_stream_enabled),
     })
+    pending.close()
     if (json.code === 200) {
       ElMessage.success('Agent 参数已保存')
       emit('refresh-config')
+    } else {
+      ElMessage.error(json.detail || json.message || '保存失败')
     }
   } catch {
+    pending.close()
     ElMessage.error('保存失败')
+  } finally {
+    saving.value = false
   }
+}
+// 开关切换：提示窗告知新状态与生效条件（保存后才写后端），避免「点了没反应」的错觉
+const toggleApproval = () => {
+  props.agentForm.require_approval = !props.agentForm.require_approval
+  ElMessage.info(`报告人工审批已切换为「${props.agentForm.require_approval ? '开' : '关'}」，点击「保存参数」后生效`)
+}
+const toggleStream = () => {
+  props.agentForm.llm_stream_enabled = !props.agentForm.llm_stream_enabled
+  ElMessage.info(`全链路流式输出已切换为「${props.agentForm.llm_stream_enabled ? '开' : '关'}」，点击「保存参数」后生效`)
 }
 </script>
 
@@ -38,9 +62,9 @@ const saveAgent = async () => {
       <div class="kb-ans__hd">
         <span class="kb-ans__t">编排参数</span>
         <span class="sq-panel__sp"></span>
-        <button class="vbtn vbtn--primary" @click="saveAgent">
+        <button class="vbtn vbtn--primary" :disabled="saving" @click="saveAgent">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h9l3 3v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M7 4v4h6"/></svg>
-          保存参数
+          {{ saving ? '保存中…' : '保存参数' }}
         </button>
       </div>
       <div class="kb-ans__bd" style="padding:0">
@@ -76,14 +100,14 @@ const saveAgent = async () => {
             <span class="pf-row__t">报告人工审批（HITL）</span>
             <span class="pf-row__d">报告通过质量评审后，需人工审批（通过 / 编辑 / 驳回）才定稿归档</span>
           </div>
-          <button class="tg" :class="{ 'is-on': agentForm.require_approval }" @click="agentForm.require_approval = !agentForm.require_approval"><i></i></button>
+          <button class="tg" :class="{ 'is-on': agentForm.require_approval }" @click="toggleApproval"><i></i></button>
         </div>
         <div class="pf-row" style="border-bottom: none">
           <div class="pf-row__b">
             <span class="pf-row__t">全链路流式输出</span>
             <span class="pf-row__d">报告与 RAG 回答逐字流式推送（打字机效果）；关闭后回退整段返回</span>
           </div>
-          <button class="tg" :class="{ 'is-on': agentForm.llm_stream_enabled }" @click="agentForm.llm_stream_enabled = !agentForm.llm_stream_enabled"><i></i></button>
+          <button class="tg" :class="{ 'is-on': agentForm.llm_stream_enabled }" @click="toggleStream"><i></i></button>
         </div>
       </div>
     </div>

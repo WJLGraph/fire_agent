@@ -3,7 +3,7 @@
  * 系统管理 · 系统总览 Tab
  *
  * 一屏布局：顶部 5 栏 KPI + 下方双栏（左 Agent 运行状态 / 右 模型状态）。
- * 模型状态已从独立 Tab 并入此处：每类模型当前提供商/模型/状态 + 四提供商熔断状态。
+ * 模型状态已从独立 Tab 并入此处：每类模型当前提供商/模型/状态 + 五提供商熔断状态。
  * 页面本身不滚动（父级在总览 Tab 下关闭 overflow），所有区块按视口高度自适应。
  */
 import { ref, computed, onMounted } from 'vue'
@@ -389,11 +389,11 @@ const agentStatusText = (a) => {
 .ov__model-st.warn { color: var(--fs-warning); }
 .ov__model-st.off { color: var(--fs-ink-400); }
 
-/* 提供商条：4 列 */
+/* 提供商条：5 列 */
 .ov__provs {
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border-top: 1px solid var(--fs-hairline);
   background: var(--fs-bg-sunken);
 }

@@ -1,0 +1,51 @@
+/**
+ * =============================================================================
+ * click-feedback.css — 全局「点击反馈层」（第 5 层：ui-polish 之后加载）
+ *
+ * 需求：任何按钮点击都要有可感知回馈。三档：
+ *   1. 按压瞬时压暗：:active 叠一层 ink 色渐变（background-image，不碰布局、
+ *      不碰组件自有 box-shadow），任何底色上成立、松开即恢复；
+ *      属「状态变化」而非动画，减动效下依然保留——反馈不能被闸门关没。
+ *   2. 按压缩放：scale(0.97) 键帽感；动效闸门关闭时归零。
+ *   3. 指针涟漪：clickFeedback.js 在指针位置注入 .cf-ripple（currentColor，
+ *      不新造色相），闸门关闭时不注入。
+ * 约束与 ui-polish 同源：不新造色相、只动 transform/opacity/background-image、
+ * 双闸门口径一致（data-motion-allowed=false 与 reduce + not([data-motion=on])）。
+ * =============================================================================
+ */
+
+/* ---- 1+2. 按压瞬时反馈 ----
+   :where() 压低特异性：组件自带 :active 口径（如 EP 主按钮、页头任务钮）保持原样，
+   未定义按压态的按钮（分段器 / seg / vbtn / 空态钮 / 地图工具等）由本层兜底。 */
+:where(button, [role="button"], .el-input-number__increase, .el-input-number__decrease):active:not(:disabled):not([aria-disabled="true"]) {
+    background-image: linear-gradient(rgba(var(--fs-ink-900-rgb), 0.08), rgba(var(--fs-ink-900-rgb), 0.08));
+    transform: scale(0.97);
+}
+
+/* ---- 3. 涟漪宿主与本体 ----
+   宿主仅在涟漪存活期间挂类：absolute 脱离 flex 流，不挤压按钮内容。 */
+.cf-host { position: relative; overflow: hidden; }
+.cf-ripple {
+    position: absolute;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.16;
+    transform: scale(0);
+    pointer-events: none;
+    animation: cf-ripple 0.45s var(--up-ease, cubic-bezier(0.32, 0.72, 0, 1)) forwards;
+}
+@keyframes cf-ripple {
+    to { transform: scale(1); opacity: 0; }
+}
+
+/* ---- 双闸门：缩放与涟漪停，压暗保留（静态状态反馈） ---- */
+html[data-motion-allowed="false"] :where(button, [role="button"], .el-input-number__increase, .el-input-number__decrease):active:not(:disabled):not([aria-disabled="true"]) {
+    transform: none !important;
+}
+html[data-motion-allowed="false"] .cf-ripple { animation: none !important; display: none; }
+@media (prefers-reduced-motion: reduce) {
+    html:not([data-motion="on"]) :where(button, [role="button"], .el-input-number__increase, .el-input-number__decrease):active:not(:disabled):not([aria-disabled="true"]) {
+        transform: none !important;
+    }
+    html:not([data-motion="on"]) .cf-ripple { animation: none !important; display: none; }
+}

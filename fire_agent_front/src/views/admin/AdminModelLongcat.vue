@@ -13,12 +13,15 @@ import { updateConfig, fetchLlmModels } from '@/api/admin'
 
 const props = defineProps({
   configForm: { type: Object, required: true },
+  saving: { type: Boolean, default: false },
 })
 const emit = defineEmits(['refresh-status', 'save'])
 
 // ====== LongCat 模型列表（官方静态目录，仅 LLM） ======
 const longcatModelList = ref(null) // { fetch_ok, available_count, current_model, models, key_info }
 const loadingLongcatModels = ref(false)
+// 正在切换的模型 id：行按钮请求期间禁用并显示「切换中」，避免连点与无反馈窗口
+const applying = ref(null)
 
 const fetchLongcatModels = async () => {
   loadingLongcatModels.value = true
@@ -43,6 +46,8 @@ const fetchLongcatModels = async () => {
 
 // 一键切换 LongCat 模型（仅 Chat 槽位）：写 .env 热生效
 const applyLongcatModel = async (mid) => {
+  if (applying.value) return
+  applying.value = mid
   try {
     const json = await updateConfig({ active_provider: 'longcat', longcat_model: mid })
     if (json.code === 200) {
@@ -60,6 +65,8 @@ const applyLongcatModel = async (mid) => {
     }
   } catch {
     ElMessage.error('切换失败')
+  } finally {
+    applying.value = null
   }
 }
 
@@ -74,7 +81,7 @@ const rowCls = ({ row }) => (row.is_current ? 'is-cur' : '')
       <span class="amk-hd__t">LongCat 配置</span>
       <span class="amk-bdg amk-bdg--accent">仅 LLM</span>
       <span class="amk-sp"></span>
-      <button class="amk-btn" title="保存本卡配置到后端 .env 并热生效" @click="$emit('save')">保存配置</button>
+      <button class="amk-btn" title="保存本卡配置到后端 .env 并热生效" :disabled="saving" @click="$emit('save')">{{ saving ? '保存中…' : '保存配置' }}</button>
       <span class="amk-hd__d">Embedding 始终走阿里百炼，不受切换影响</span>
     </div>
     <div class="amk-bd">
@@ -141,10 +148,10 @@ const rowCls = ({ row }) => (row.is_current ? 'is-cur' : '')
               <template #default="{ row }">
                 <button
                   class="amk-btn amk-btn--primary"
-                  :disabled="row.is_current"
+                  :disabled="row.is_current || applying === row.id"
                   @click="applyLongcatModel(row.id)"
                 >
-                  {{ row.is_current ? '使用中' : '使用' }}
+                  {{ applying === row.id ? '切换中…' : (row.is_current ? '使用中' : '使用') }}
                 </button>
               </template>
             </el-table-column>

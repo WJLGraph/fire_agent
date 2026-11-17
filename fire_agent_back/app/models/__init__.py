@@ -5,6 +5,7 @@ from app.models.resource import EmergencyResource
 from app.models.task import AgentTask, AgentTaskStep
 from app.models.report import AnalysisReport
 from app.models.kb_document import KbDocument, KbChunk
+from app.models.rag_history import RagHistory
 from app.models.user import User
 from app.models.query_history import QueryHistory
 from app.models.vision import VisionHistory

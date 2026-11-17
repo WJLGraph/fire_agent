@@ -72,6 +72,19 @@ def get_user_preferences(user_id: int) -> dict:
         return {}
 
 
+def delete_user_preferences(user_id: int) -> None:
+    """删除用户偏好（账号删除时清理；关闭/不可用/失败静默）"""
+    if not settings.PREFERENCES_ENABLED or not user_id:
+        return
+    store = create_store()
+    if store is None:
+        return
+    try:
+        store.delete(("prefs", f"user-{user_id}"), "analysis")
+    except Exception:
+        pass
+
+
 def record_task_interests(user_id: int, query: str) -> None:
     """任务完成后提取并合并用户偏好（worker 后台线程调用；失败静默）"""
     if not settings.PREFERENCES_ENABLED or not user_id or not (query or "").strip():

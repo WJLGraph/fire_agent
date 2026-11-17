@@ -38,7 +38,7 @@
 | Agent 协作中心 | `/agent-center`     | 登录     | 多 Agent 流水线（7 步，含「人工审核通过」HITL）SSE 节点级流式进度 + 深度思考面板（多轮 thinking_rounds、思考与草稿同显）+ HITL 人工审批（通过 / 编辑 / 驳回）+ 质量评审三态展示 + 任务历史完整回放 + 系统能力面板；语音下发任务 + 报告播报 |
 | 报告中心       | `/report-center`    | 登录     | 报告列表 / 详情 / 类型筛选 / 模型名徽标 / 导出 Markdown / HTML / 打印 PDF（删除为软删）；报告语音播报 |
 | 个人中心       | `/profile`          | 登录     | 侧栏头像入口，修改邮箱 / 修改密码 |
-| 系统管理       | `/admin`            | 仅 admin | 系统总览 / 数据源 / 模型接入（四提供商 + AMD 四类能力 + 百炼免费额度目录 + 额度快照）/ Agent 参数 / 日志 / 用户管理 |
+| 系统管理       | `/admin`            | 仅 admin | 系统总览 / 数据源 / 模型接入（五提供商 + AMD 四类能力 + 百炼免费额度目录 + 额度快照 + coarena 实时目录）/ Agent 参数 / 日志 / 用户管理 |
 
 **设计特色**：
 
@@ -180,10 +180,11 @@ fire_agent_front/
     │   │   ├── index.vue                       ← 外壳 + 6 Tab
     │   │   ├── AdminOverview.vue
     │   │   ├── AdminDatasource.vue
-    │   │   ├── AdminModel.vue                  ← 模型接入外壳（四提供商）
+    │   │   ├── AdminModel.vue                  ← 模型接入外壳（五提供商）
     │   │   ├── AdminModelAliyun.vue            ← 百炼模型目录 + 免费额度
     │   │   ├── AdminModelAmd.vue               ← AMD 四类能力模型目录
     │   │   ├── AdminModelLongcat.vue           ← LongCat 模型目录
+    │   │   ├── AdminModelCoarena.vue           ← coarena 实时目录 + 每日免费名单
     │   │   ├── AdminModelOllama.vue            ← Ollama 本地模型
     │   │   ├── AdminAgent.vue
     │   │   ├── AdminLogs.vue
@@ -228,7 +229,7 @@ fire_agent_front/
 
 - **数据流**：`Promise.all` 并发请求历史火点（5000 条上限）/ 逐日预测 / 逐月预测，任一失败自动降级本地 JSON
 - **2D 地图**（`components/map/Map2D.vue`，OpenLayers）：天地图底图、火点聚合（Cluster distance=40，点击弹出 `ClusterDrawer` 详情）、webgl 热力图、16 州市边界、多边形 / 线绘制 + Turf.js 量测、导出 PNG
-- **3D 数字孪生地图**（`components/map/Map3D.vue`，Three.js）：州市面片挤出 + 侧面扫光 shader + 贝塞尔飞线 + 火点屏幕空间聚类柱（40px 贪心聚类，与 2D 行为镜像联动）+ ExtrudeGeometry 实心基座垫块；明暗双主题、入场俯冲、悬停抬升、`city-click` 高亮 2D 图层；顶栏 2D / 3D 一键切换
+- **3D 数字孪生地图**（`components/map/Map3D.vue`，Three.js）：州市面片挤出 + 侧面扫光 shader + 贝塞尔飞线 + 火点屏幕空间聚类柱（40px 贪心聚类，与 2D 行为镜像联动）+ ExtrudeGeometry 实心基座垫块；明暗双主题、入场俯冲、悬停抬升、`city-click` 高亮 2D 图层；顶栏 2D / 3D 一键切换；**区域定位聚焦**（`focusCity()`：大屏「检索」/点击州市时相机 1.2s 飞向目标州市上空，目标面片持续抬升，其余州市数据柱隐藏防遮挡；dock「全省」按钮双模式常驻，一键复原全省视图与数据柱）
 - **火险预警**（`FireWarningBar.vue` + `composables/useRiskAnalytics.js`）：基于 `Final_Fire_Index`（逐日）或 `Risk_Score`（逐月）计算整体评分、5 级等级、州市风险列表与动态摘要
 - **图表**（ECharts，`views/chart/`）：历史火险等级分布 / 历史火点频次 / 预测火险预警占比 / 预测火险分布；支持全屏查看
 - **顶栏**（`DashboardTopBar.vue`）：实时时钟、高德天气、逐日 / 逐月视图切换、DataAgent 数据管线状态
@@ -264,7 +265,7 @@ fire_agent_front/
 ### 4.6 报告中心（`/report-center`）
 
 - 左侧列表面板（`ReportListPanel.vue`，折叠式）：类型筛选（全部 / 日报 / 周报 / 月报 / 专项）+ 分页 + 类型徽标 / 标签 / 摘要 + 单条删除
-- **模型名徽标**：列表与详情展示生成模型——`llm_model` 优先（如 qwen-max），无模型名回退供应商名「阿里百炼 / AMD GPU Cloud / LongCat / Ollama」
+- **模型名徽标**：列表与详情展示生成模型——`llm_model` 优先（如 qwen-max），无模型名回退供应商名「阿里百炼 / AMD GPU Cloud / LongCat / Ollama / coarena」
 - **删除为软删**：用户自删仅对自己隐藏（管理员仍可见），管理员删除为全局软删
 - 右侧详情（`ReportDetailPanel.vue`）：Markdown 正文渲染 + 语音播报（摘要 + 正文）/ 导出 Markdown / 导出 HTML / 打印另存 PDF / 删除
 - ReportAgent 徽标标识 Agent 自动生成的报告
@@ -275,7 +276,7 @@ fire_agent_front/
 | ---------- | ---- |
 | 系统总览   | 版本、数据库状态、LLM 可用性、6 Agent 状态卡片（空值兜底） |
 | 数据源     | 数据库地址（脱敏）+ 连接测试 |
-| 模型接入   | 四提供商区块（阿里百炼 / AMD GPU Cloud / LongCat / Ollama）：提供商切换、API Key（脱敏 `sk-***xxx`）、模型选择、保存即写 .env 热生效、LLM 真实 invoke 测试；**百炼免费额度目录**（5 大类 Tab：大语言 / 视觉 / 全模态 / 语音 / 向量，实时校验可用性，按「免费优先 → 有效期长 → 当前使用 → 已验证」排序，一键「使用」切换）；**AMD 四类能力目录**（大语言 / 视觉 / 语音合成 / 文档识别，实时抓取 tokenfactory，标注免费 / 限额免费 / 付费）；**LongCat 模型目录**；**百炼额度快照**（5 类 + 账号配额表：剩余量 / 过期时间 / 状态） |
+| 模型接入   | 五提供商区块（阿里百炼 / AMD GPU Cloud / LongCat / Ollama / coarena）：提供商切换、API Key（脱敏 `sk-***xxx`）、模型选择、保存即写 .env 热生效、LLM 真实 invoke 测试；**百炼免费额度目录**（5 大类 Tab：大语言 / 视觉 / 全模态 / 语音 / 向量，实时校验可用性，按「免费优先 → 有效期长 → 当前使用 → 已验证」排序，一键「使用」切换）；**AMD 四类能力目录**（大语言 / 视觉 / 语音合成 / 文档识别，实时抓取 tokenfactory，标注免费 / 限额免费 / 付费）；**LongCat 模型目录**；**百炼额度快照**（5 类 + 账号配额表：剩余量 / 过期时间 / 状态）；**coarena 实时目录**（免 Key 拉取 `/models`；目录标价全 0 不作数，配 Key 后 1-token 实测账号级免费名单标注「每日免费/付费」——实测免费名单为 GPT-6 Luna / Gemini 3.8 Flash / DeepSeek V4.1 Flash 1017 三款（128K 上下文 / 16K 输出，视觉+工具+JSON Schema+推理档位），头部徽章与「实测免费名单」标签带实测时间戳（像百炼额度快照），每日 00:00 UTC 重置，`/limits` 今日额度 chips，一键「使用」切换） |
 | Agent 参数 | 编排温度 / 报告温度 / 最大 Agent 数 |
 | 系统日志   | 环形缓冲 200 条（Agent 任务 / 配置变更 / 用户管理 / 连接测试），30s 轮询自动刷新 |
 | 用户管理   | 用户列表、角色修改（防自改）、删除用户（防自删，连同其任务/报告/文档/历史一并清理） |
@@ -311,7 +312,7 @@ fire_agent_front/
 | `api/report.js` | `fetchList` / `fetchDetail` / `remove` | `GET /reports/list`、`GET /reports/{id}`、`DELETE /reports/{id}` |
 | `api/report.js` | `exportRaw` / `buildExportUrl` | `GET /reports/export/{id}?format=md\|html` |
 | `api/admin.js` | `fetchStatus` / `fetchConfig` / `updateConfig` | `GET /admin/status`、`GET /admin/config`、`POST /admin/config` |
-| `api/admin.js` | `fetchLogs` / `fetchLlmModels` / `fetchBailianQuota` | `GET /admin/logs?limit=100`、`GET /admin/llm/models?provider=aliyun\|amd\|ollama\|longcat`、`GET /admin/bailian/quota` |
+| `api/admin.js` | `fetchLogs` / `fetchLlmModels` / `fetchBailianQuota` | `GET /admin/logs?limit=100`、`GET /admin/llm/models?provider=aliyun\|amd\|ollama\|longcat\|coarena`、`GET /admin/bailian/quota` |
 | `api/admin.js` | `testDatabase` / `testLlm` | `POST /admin/test/db`、`POST /admin/test/llm` |
 | `api/admin.js` | `fetchUsersRaw` / `changeRoleRaw` / `removeUserRaw` | `GET /admin/users`、`PUT /admin/users/{id}/role`、`DELETE /admin/users/{id}` |
 | `api/vision.js` | `analyze` / `fetchHistory` / `deleteHistory` / `fetchImageRaw` | `POST /vision/analyze`、`GET /vision/history`、`DELETE /vision/history/{id}`、`GET /vision/image/{id}` |
@@ -469,7 +470,7 @@ server {
 
 - 知识库：文档全文 `GET /rag/documents/{id}/content`、PDF 原件内嵌预览与下载 `GET /rag/documents/{id}/file`、上传字节进度条
 - 列表体验：智能查询历史 / 问答历史 / 报告列表分页与单行紧凑布局
-- 系统管理：四提供商区块（阿里百炼 / AMD / LongCat / Ollama）、AMD 四类能力模型一键切换（大语言 / 视觉 / 语音合成 / 文档识别）、链路标注
+- 系统管理：五提供商区块（阿里百炼 / AMD / LongCat / Ollama / coarena）、AMD 四类能力模型一键切换（大语言 / 视觉 / 语音合成 / 文档识别）、链路标注
 
 **安全加固**
 
@@ -486,6 +487,13 @@ server {
 - 删除 / 清空历史统一二次确认并反馈失败；报告 / 日志 / 文档列表接入请求序号，过期响应不再覆盖新结果
 - Map3D 在隐藏或标签页不可见时停帧；Map2D 卸载时销毁实例与图层资源；地图工具条改原生 `button` + `menu` 语义（方向键 / Esc / 焦点归还）
 - 流式报告与 RAG 回答暴露 `aria-busy` 与阶段播报，逐字输出不打断读屏
+
+**coarena 免费名单实测与提示窗全覆盖（2026-11-17）**
+
+- 模型接入提供商 seg 固定顺序：AMD GPU Cloud → coarena → LongCat → 本地 Ollama → 阿里云（百炼）
+- coarena 额度标注去误导：目录标价全 0 不再显示「标价免费」，未配 Key 显「未实测 / 免费名单未实测」；配 Key 后按 1-token 实测 + 官方 402 文案解析，头部徽章「N 个今日免费 · 实测于 <时间戳>」并新增带时间戳的「实测免费名单」标签（GPT-6 Luna / Gemini 3.8 Flash / DeepSeek V4.1 Flash 1017）
+- 按钮提示窗（toast）全覆盖：智能查询 / 知识库 / Agent 中心所有动作均「点击即进行中提示 + 结果提示」（执行查询、历史回显与删除、CSV 导出、问答提交与完成、任务创建 / 删除 / 刷新、任务进程手动刷新等）；修复 `ui-polish.css` 覆盖 `.el-message` `position:fixed` 导致所有提示窗被顶出视口的根因
+- 大屏 3D 地图区域定位联动：`Map3D.focusCity()` 相机 1.2s 飞向目标州市 + 目标面片持续抬升 + 其余州市数据柱隐藏；dock「全省」按钮改为 2D/3D 双模式常驻，一键复原（相机 / 抬升 / 数据柱）
 
 ### v1.0.1
 

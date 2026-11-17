@@ -8,6 +8,7 @@
  */
 defineProps({
   configForm: { type: Object, required: true },
+  saving: { type: Boolean, default: false },
 })
 defineEmits(['save'])
 </script>
@@ -18,7 +19,7 @@ defineEmits(['save'])
       <span class="amk-hd__t">本地 Ollama 配置</span>
       <span class="amk-bdg">无需 API Key</span>
       <span class="amk-sp"></span>
-      <button class="amk-btn" title="保存本卡配置到后端 .env 并热生效" @click="$emit('save')">保存配置</button>
+      <button class="amk-btn" title="保存本卡配置到后端 .env 并热生效" :disabled="saving" @click="$emit('save')">{{ saving ? '保存中…' : '保存配置' }}</button>
       <span class="amk-hd__d">Embedding 始终走阿里百炼，不受切换影响</span>
     </div>
     <div class="amk-bd">

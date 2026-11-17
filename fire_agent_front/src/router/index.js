@@ -182,7 +182,9 @@ router.beforeEach((to, from, next) => {
             return
         }
     } catch {
-        /* pinia 未初始化时放行 */
+        // 鉴权状态不可读时按未登录处理：放行会把受保护页暴露给无法判定的会话
+        next({ path: '/login', query: to.path === '/' ? {} : { redirect: to.fullPath } })
+        return
     }
     next()
 })

@@ -38,7 +38,7 @@ A front-end/back-end separated SPA with **8 page routes** covering the whole fir
 | Agent Center | `/agent-center` | Auth | Multi-agent pipeline with SSE node-level progress + HITL approval (approve / edit / reject) + full task replay + capability panel; voice task submission + report playback |
 | Report Center | `/report-center` | Auth | Report list / detail / type filter / model badge / export Markdown / HTML / print to PDF (soft delete); report speech playback |
 | Profile | `/profile` | Auth | Sidebar avatar entry, change email / password |
-| Admin | `/admin` | **admin only** | Overview / datasource / model access (4 providers + AMD 5 capability classes + Bailian free-tier catalog + quota snapshot) / agent parameters / logs / users |
+| Admin | `/admin` | **admin only** | Overview / datasource / model access (5 providers incl. coarena + AMD 4 capability classes + Bailian free-tier catalog + quota snapshot) / agent parameters / logs / users |
 
 **Highlights**:
 
@@ -146,7 +146,7 @@ fire_agent_front/
     │   ├── report-center/          ← index + ReportListPanel + ReportDetailPanel
     │   ├── admin/                  ← index + AdminOverview, AdminDatasource, AdminModel,
     │   │                              AdminModelAliyun, AdminModelAmd, AdminModelLongcat, AdminModelOllama,
-    │   │                              AdminAgent, AdminLogs, AdminUsers
+    │   │                              AdminModelCoarena, AdminAgent, AdminLogs, AdminUsers
     │   ├── chart/                  ← 4 dashboard charts
     │   └── profile/index.vue
     └── assets/                     ← local fallback data (Yunnan_fire.json / Yunnan_border.json /
@@ -230,7 +230,7 @@ The following leftover files from earlier versions (untracked in git, referenced
 | --- | -------- |
 | Overview | Version, database status, LLM availability, 5 agent cards |
 | Datasource | Masked database URL + connection test |
-| Model access | Four provider blocks (Bailian / AMD GPU Cloud / LongCat / Ollama): provider switch, masked API key (`sk-***xxx`), model selection, save writes `.env` and hot-reloads, real LLM invoke test; **Bailian free-tier catalog** (5 tabs: LLM / vision / omni / speech / embedding, live availability, ordered free-first → longer validity → current → verified, one-click "Use"); **AMD 4-class catalog** (LLM / vision / speech / OCR, live tokenfactory crawl, free / limited-free / paid tiers); **LongCat catalog**; **Bailian quota snapshot** (5 categories + account quota table) |
+| Model access | Five provider blocks (AMD GPU Cloud / coarena / LongCat / local Ollama / Alibaba Bailian, fixed seg order): provider switch, masked API key (`sk-***xxx`), model selection, save writes `.env` and hot-reloads, real LLM invoke test; **Bailian free-tier catalog** (5 tabs: LLM / vision / omni / speech / embedding, live availability, ordered free-first → longer validity → current → verified, one-click "Use"); **AMD 4-class catalog** (LLM / vision / speech / OCR, live tokenfactory crawl, free / limited-free / paid tiers); **LongCat catalog**; **Bailian quota snapshot** (5 categories + account quota table); **coarena live catalog** (keyless `/models`; all catalog prices are 0 and non-authoritative — with a key, 1-token probing + the official 402 message yield the account-scoped daily-free list, currently GPT-6 Luna / Gemini 3.8 Flash / DeepSeek V4.1 Flash 1017, shown as a timestamped "probed free list" label; resets daily 00:00 UTC; `/limits` usage chips; one-click "Use") |
 | Agent params | Orchestration temperature / report temperature / max agents |
 | Logs | 200-entry ring buffer (agent tasks / config changes / user management / connection tests), 30s polling |
 | Users | User list, role change (self-change blocked), delete user (self-delete blocked; purges owned data) |
@@ -420,7 +420,7 @@ server {
 
 - Knowledge base: full document text `GET /rag/documents/{id}/content`, PDF inline preview + original download `GET /rag/documents/{id}/file`, upload byte progress.
 - Lists: pagination and compact single-line layout for query history / Q&A history / report list.
-- Admin: four provider blocks (Bailian / AMD / LongCat / Ollama); AMD four capability classes (LLM / vision / speech / OCR) with one-click switching and chain annotations.
+- Admin: five provider blocks (Bailian / AMD / LongCat / Ollama / coarena); AMD four capability classes (LLM / vision / speech / OCR) with one-click switching and chain annotations.
 
 **Security hardening**
 
@@ -429,6 +429,13 @@ server {
 - Secrets and logs: `JWT_SECRET` startup self-check (production rejects empty / <32-byte / publicly known placeholder values); keys and tokens are redacted from logs and error messages.
 - Frontend: admin console links bind `:href` only for https URLs (blocks `javascript:`); dashboard data fetching goes through `authFetch` (a raw `fetch` previously made a 401 look like "local fallback data" forever).
 - Production (`ENV=production`) disables `/docs` and `/redoc`.
+
+**coarena probed free list & toast coverage (2026-11-17)**
+
+- Admin provider seg fixed to: AMD GPU Cloud → coarena → LongCat → local Ollama → Alibaba Bailian.
+- coarena quota labeling: no more misleading "list-price free" — unverified rows show "unverified" until a key is saved; after probing, a "N free today · verified <timestamp>" badge and a timestamped probed free-list label (GPT-6 Luna / Gemini 3.8 Flash / DeepSeek V4.1 Flash 1017) appear.
+- Toast feedback coverage across Smart Query / Knowledge Base / Agent Center: every action now shows an instant in-progress toast plus a result toast (query run, history echo/delete, CSV export, Q&A submit/finish, task create/delete/refresh, drawer manual refresh); root-caused and fixed `ui-polish.css` overriding `.el-message` `position:fixed`, which had pushed every toast off-screen.
+- Dashboard 3D map region focus: `Map3D.focusCity()` flies the camera to the target prefecture (1.2s), keeps its extrusion lifted and hides other prefectures' data bars to avoid occlusion; the dock "Yunnan" reset button is now available in both 2D/3D and restores camera, lift and all bars.
 
 **Interaction hardening & accessibility (2026-11-13)**
 

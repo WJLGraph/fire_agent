@@ -5,7 +5,7 @@
  * 接收 props → fireData / predictData / currentDataType / cityRiskData
  * 暴露方法 → flyToExtent / highlightCity（供 App.vue 调用）
  */
-import { ref, onMounted, computed, markRaw, watch } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, markRaw, watch } from 'vue'
 import 'ol/ol.css'
 import Map from 'ol/Map'
 import View from 'ol/View'
@@ -325,6 +325,27 @@ onMounted(() => {
   })
 
   emit('map-loaded', markRaw(map))
+})
+
+// ====== 卸载：释放 OL 实例与瓦片/矢量资源 ======
+// map.dispose() 只清控件/交互/overlay 与自身监听，图层与 source 需显式释放，
+// 否则离开大屏后瓦片请求与 canvas 仍被引用，反复进出会累积内存
+onBeforeUnmount(() => {
+  if (!map) return
+  const owned = map.getLayers().getArray().slice()
+  // 先解绑 target 并销毁 map（内部会清空交互/控件并停止渲染），再释放图层与 source：
+  // 反过来会让 map 在解绑时触发一次渲染，命中已 dispose 的图层渲染器
+  map.setTarget(null)
+  map.dispose()
+  map = null
+  owned.forEach(layer => {
+    const source = layer.getSource && layer.getSource()
+    if (source) {
+      source.clear && source.clear()
+      source.dispose && source.dispose()
+    }
+    layer.dispose && layer.dispose()
+  })
 })
 </script>
 

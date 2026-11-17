@@ -67,13 +67,17 @@ watch(() => props.draftReady, (v) => {
 </script>
 
 <template>
-  <section class="rs">
+  <section class="rs" :aria-busy="!draftReady">
     <div class="rs__hd">
       <span class="rs__t">分析报告</span>
       <span class="rs__live" :class="{ 'is-draft': draftReady }"><i></i>{{ liveText }}</span>
       <span class="rs__sp"></span>
       <span class="rs__n mono">{{ streamReport ? fmtLen : '等待输出' }}</span>
     </div>
+
+    <!-- 读屏只播报阶段切换（思考 / 生成 / 草稿就绪）：正文逐字增量不进 live 区，
+         否则每个 delta 都会打断朗读；aria-busy 期间读屏等待定稿再读全文 -->
+    <p class="sr-only" role="status" aria-live="polite">{{ liveText }}</p>
 
     <!-- 五态优先级：思考宿主+草稿区同显（本轮正文未开始，草稿=实时增量/占位）>
          草稿（评审中）> 正文打字机 > 等待占位；
@@ -93,6 +97,18 @@ watch(() => props.draftReady, (v) => {
 </template>
 
 <style scoped>
+/* 读屏专用：视觉隐藏但保留在无障碍树中 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
 /* v0 report-stream：表面卡 + 发丝环 */
 .rs {
   /* 中列是定高 flex 容器：报告卡吃掉流水线收起后腾出的高度，

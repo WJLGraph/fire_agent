@@ -14,7 +14,7 @@
 import BackHomeButton from '@/components/base/BackHomeButton.vue'
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   fetchHistory,
   fetchHistoryDetail,
@@ -80,8 +80,11 @@ const handleQuery = async () => {
   currentResult.parseMethod = ''
   parsedInfo.value = null
 
+  // 点击瞬间给进行中提示：查询要走解析+取数，慢网络下不能让用户干等
+  const pending = ElMessage({ message: '正在执行智能查询…', type: 'info', duration: 0 })
   try {
     const json = await execute(text)
+    pending.close()
 
     if (json.code !== 200) {
       ElMessage.error('查询失败: ' + json.message)
@@ -98,7 +101,7 @@ const handleQuery = async () => {
     currentResult.chartData = result.chart_data || null
     currentResult.chartType = result.chart_type || ''
     currentResult.geoData = result.geo_data || null
-    currentResult.parseMethod = data.parsed.method || 'keyword'
+    currentResult.parseMethod = data.parsed?.method || 'keyword'
     currentResult.total = result.total || 0
 
     // 历史由后端自动保存（同文本去重），这里仅刷新列表
@@ -106,7 +109,9 @@ const handleQuery = async () => {
 
     // 切换到摘要 tab（图表 tab 由用户主动点击时才会挂载 EChart 渲染）
     activeTab.value = 'summary'
+    ElMessage.success(`查询完成，共 ${currentResult.total} 条记录`)
   } catch (e) {
+    pending.close()
     ElMessage.error('网络错误，请确认后端服务已启动: ' + e.message)
   } finally {
     loading.value = false
@@ -147,6 +152,7 @@ const handleHistoryClick = async (item) => {
       currentResult.chartType = ''
       currentResult.geoData = null
       applyResult(json.data.result)
+      ElMessage.success('已回显该历史记录的结果')
       return
     }
   } catch {
@@ -158,25 +164,43 @@ const handleHistoryClick = async (item) => {
 
 // ====== 清除历史 ======
 const clearHistory = async () => {
+  if (!queryHistory.value.length) return
+  const ok = await ElMessageBox.confirm(
+    `确定清空全部 ${queryHistory.value.length} 条查询历史？清空后不可恢复。`, '清空历史',
+    { type: 'warning', confirmButtonText: '清空', confirmButtonClass: 'el-button--danger', cancelButtonText: '取消' },
+  ).then(() => true).catch(() => false)
+  if (!ok) return
   try {
     const json = await clearHistoryApi()
-    if (json.code === 200) {
-      queryHistory.value = []
+    if (json.code !== 200) {
+      ElMessage.error(json.detail || json.message || '清空失败')
+      return
     }
-  } catch {
-    /* 静默 */
+    queryHistory.value = []
+    ElMessage.success('历史已清空')
+  } catch (e) {
+    ElMessage.error('清空失败: ' + e.message)
   }
 }
 
 // ====== 单条删除历史（与知识库/Agent/报告三页保持一致） ======
 const deleteHistoryItem = async (item) => {
+  const ok = await ElMessageBox.confirm(
+    '确定删除这条查询记录？删除后不可恢复。', '删除记录',
+    { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger', cancelButtonText: '取消' },
+  ).then(() => true).catch(() => false)
+  if (!ok) return
   try {
     const json = await deleteHistoryItemApi(item.id)
-    if (json.code === 200) {
-      queryHistory.value = queryHistory.value.filter(h => h.id !== item.id)
+    if (json.code !== 200) {
+      ElMessage.error(json.detail || json.message || '删除失败')
+      return
     }
-  } catch {
-    /* 静默 */
+    queryHistory.value = queryHistory.value.filter(h => h.id !== item.id)
+    if (activeHistoryId.value === item.id) activeHistoryId.value = null
+    ElMessage.success('记录已删除')
+  } catch (e) {
+    ElMessage.error('删除失败: ' + e.message)
   }
 }
 

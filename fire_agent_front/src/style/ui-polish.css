@@ -335,9 +335,10 @@ html.theme-v2 .el-drawer__body {
     padding-top: 16px;
 }
 
-/* 消息条：左侧 2px 语义轨 + e2 浮起（类型色沿用 EP 语义令牌，不新造） */
+/* 消息条：左侧 2px 语义轨 + e2 浮起（类型色沿用 EP 语义令牌，不新造）
+   注意：绝不能覆盖 .el-message 的 position:fixed——曾用 relative 做色轨锚点，
+   会把所有提示窗顶到页面底部屏幕外（toast 在 DOM 里但永远看不见） */
 html.theme-v2 .el-message {
-    position: relative;
     overflow: hidden;
     padding-left: 18px;
     box-shadow: var(--fs-e2);

@@ -6,17 +6,32 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 import dotenv
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.v1.routes.media import VISION_UPLOAD_DIR
 from app.core.amd_directory import fetch_amd_directory
 from app.core.bailian_directory import fetch_bailian_free_models
 from app.core.bailian_quota_data import get_bailian_account_quota
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.llm import is_qwen3_8_available, list_provider_models
+from app.core.llm import (
+    fetch_coarena_directory,
+    fetch_coarena_limits,
+    probe_coarena_free_tier,
+    is_qwen3_8_available,
+    list_provider_models,
+)
+from app.core.memory_store import delete_user_preferences
 from app.core.redact import redact
 from app.core.security import get_current_user, get_current_admin
+from app.models.kb_document import KbDocument
+from app.models.query_history import QueryHistory
+from app.models.rag_history import RagHistory
+from app.models.report import AnalysisReport
+from app.models.task import AgentTask, AgentTaskStep
 from app.models.user import User
+from app.models.vision import VisionHistory
 from app.schemas.admin import ConfigUpdate, RoleUpdate
 
 # 路由级授权收口：本文件所有端点默认要求管理员。
@@ -143,6 +158,71 @@ LONGCAT_CONSOLE_URLS = {
     "docs": "https://longcat.chat/platform/docs/zh/",
 }
 
+# coarena 平台直达链接
+COARENA_CONSOLE_URLS = {
+    "console": "https://coarena.ai/",
+    "docs": "https://coarena.ai/docs",
+}
+
+# ====== 配置变更日志：字段中文名 + 旧→新 明细 ======
+CONFIG_FIELD_LABELS = {
+    "active_provider": "当前模型底座",
+    "amap_key": "高德地图 Key",
+    "llm_api_key": "阿里百炼 API Key",
+    "llm_api_base": "阿里百炼 API 地址",
+    "llm_model": "阿里百炼对话模型",
+    "embedding_model": "向量模型",
+    "vision_provider": "视觉提供商",
+    "vision_model": "视觉模型",
+    "asr_model": "语音识别模型",
+    "tts_provider": "语音合成提供商",
+    "tts_model": "语音合成模型",
+    "ocr_provider": "文档识别提供商",
+    "ocr_model": "文档识别模型",
+    "amd_api_key": "AMD API Key",
+    "amd_api_base": "AMD API 地址",
+    "amd_model": "AMD 对话模型",
+    "ollama_api_base": "Ollama 地址",
+    "ollama_model": "Ollama 模型",
+    "longcat_api_key": "LongCat API Key",
+    "longcat_api_base": "LongCat API 地址",
+    "longcat_model": "LongCat 对话模型",
+    "coarena_api_key": "coarena API Key",
+    "coarena_api_base": "coarena API 地址",
+    "coarena_model": "coarena 对话模型",
+    "qwen3_8_flash_start": "Qwen3.8-Flash 可用起始时间",
+    "qwen3_8_flash_end": "Qwen3.8-Flash 可用结束时间",
+    "kb_chunk_size": "知识库切片大小",
+    "kb_chunk_overlap": "知识库切片重叠",
+    "kb_top_k": "知识库检索条数",
+    "rerank_enabled": "检索精排",
+    "rerank_model": "精排模型",
+    "llm_stream_enabled": "流式输出",
+    "agent_require_approval": "报告人工审批",
+    "orchestrator_temperature": "编排温度",
+    "report_temperature": "报告温度",
+    "max_agents": "最大并发 Agent 数",
+}
+_SECRET_FIELDS = {"amap_key", "llm_api_key", "amd_api_key", "longcat_api_key", "coarena_api_key"}
+_PROVIDER_FIELDS = {"active_provider", "vision_provider", "tts_provider", "ocr_provider"}
+_PROVIDER_VALUE_LABELS = {
+    "aliyun": "阿里百炼", "amd": "AMD GPU Cloud", "ollama": "本地 Ollama",
+    "longcat": "LongCat", "coarena": "coarena", "local": "本地引擎",
+}
+
+
+def _fmt_change(field: str, val) -> str:
+    """配置变更日志的取值展示：密钥脱敏、布尔译开/关、提供商译中文名"""
+    if val is None or val == "":
+        return "未设置"
+    if field in _SECRET_FIELDS:
+        return _mask(str(val))
+    if isinstance(val, bool):
+        return "开" if val else "关"
+    if field in _PROVIDER_FIELDS:
+        return _PROVIDER_VALUE_LABELS.get(str(val), str(val))
+    return str(val)
+
 # ====== 配置脱敏 ======
 def _mask(key: str) -> str:
     """敏感字段脱敏：只留 3 位前缀用于「辨认是哪把 key」，后缀一律不显示。
@@ -190,6 +270,10 @@ def _current_config() -> dict:
             "longcat_api_key": _mask(settings.LONGCAT_API_KEY),
             "longcat_api_base": settings.LONGCAT_API_BASE,
             "longcat_model": settings.LONGCAT_MODEL,
+            # coarena（仅 LLM，每日免费额度限特定模型）
+            "coarena_api_key": _mask(settings.COARENA_API_KEY),
+            "coarena_api_base": settings.COARENA_API_BASE,
+            "coarena_model": settings.COARENA_MODEL,
             # Qwen3.8-Flash-Next 时间窗口
             "qwen3_8_flash_start": settings.QWEN3_8_FLASH_START,
             "qwen3_8_flash_end": settings.QWEN3_8_FLASH_END,
@@ -243,6 +327,9 @@ async def update_config(req: ConfigUpdate, current: User = Depends(get_current_u
         "longcat_api_key": "LONGCAT_API_KEY",
         "longcat_api_base": "LONGCAT_API_BASE",
         "longcat_model": "LONGCAT_MODEL",
+        "coarena_api_key": "COARENA_API_KEY",
+        "coarena_api_base": "COARENA_API_BASE",
+        "coarena_model": "COARENA_MODEL",
         "qwen3_8_flash_start": "QWEN3_8_FLASH_START",
         "qwen3_8_flash_end": "QWEN3_8_FLASH_END",
         "kb_chunk_size": "KB_CHUNK_SIZE",
@@ -253,28 +340,47 @@ async def update_config(req: ConfigUpdate, current: User = Depends(get_current_u
         "llm_stream_enabled": "LLM_STREAM_ENABLED",
         "agent_require_approval": "AGENT_REQUIRE_APPROVAL",
     }
-    changed_config = False
+    changes = []
+    requested = False
     for field, env_key in mappings.items():
         val = getattr(req, field, None)
-        # 跳过空值与脱敏值（防止前端把掩码 ak_****F9D 当真实密钥写回 .env）
-        if val is None or "****" in str(val):
+        if val is None:
             continue
+        requested = True
+        # 跳过脱敏值（防止前端把掩码 ak_****F9D 当真实密钥写回 .env）
+        if "****" in str(val):
+            continue
+        old = getattr(settings, env_key, None)
+        if str(old) == str(val):
+            continue  # 与当前值一致：不重写 .env、不计入变更明细
         setattr(settings, env_key, val)
         if env_path.exists():
             dotenv.set_key(env_path, env_key, str(val))
         updated[field] = val
-        changed_config = True
+        changes.append(
+            f"{CONFIG_FIELD_LABELS.get(field, field)}：{_fmt_change(field, old)} → {_fmt_change(field, val)}"
+        )
 
     # Agent 参数（仅内存态）
     agent_fields = ["orchestrator_temperature", "report_temperature", "max_agents"]
     for f in agent_fields:
         val = getattr(req, f, None)
-        if val is not None:
-            AGENT_CONFIG[f] = val
-            updated[f] = val
+        if val is None:
+            continue
+        requested = True
+        old = AGENT_CONFIG.get(f)
+        if old == val:
+            continue
+        AGENT_CONFIG[f] = val
+        updated[f] = val
+        changes.append(f"{CONFIG_FIELD_LABELS.get(f, f)}：{old} → {val}")
 
-    if changed_config:
-        log_system_event("config", "更新配置: " + ", ".join(updated.keys()))
+    # 每次保存都落一条日志：有变更写「中文名：旧 → 新」明细，无变更也明确告知，
+    # 避免管理端点保存后运行日志毫无动静
+    if changes:
+        log_system_event("config", "更新配置：" + "；".join(changes))
+    elif requested:
+        log_system_event("config", "保存配置：各项与当前配置一致，无变更")
     return {"code": 200, "message": "success", "data": {"updated": updated, "config": _current_config()}}
 
 
@@ -298,7 +404,8 @@ async def test_llm(current: User = Depends(get_current_user)):
     from app.core.llm import llm_available
     if not llm_available():
         provider = settings.ACTIVE_LLM_PROVIDER
-        key_field = {"amd": "AMD_API_KEY", "ollama": "OLLAMA_API_BASE", "longcat": "LONGCAT_API_KEY"}.get(provider, "LLM_API_KEY")
+        key_field = {"amd": "AMD_API_KEY", "ollama": "OLLAMA_API_BASE", "longcat": "LONGCAT_API_KEY",
+                     "coarena": "COARENA_API_KEY"}.get(provider, "LLM_API_KEY")
         return {"code": 200, "message": "success", "data": {"ok": False, "detail": f"未配置 {key_field}"}}
     from langchain_core.messages import HumanMessage
     llm = __import__("app.core.llm", fromlist=["get_llm"]).get_llm(temperature=0)
@@ -317,6 +424,7 @@ async def test_llm(current: User = Depends(get_current_user)):
             "amd": settings.AMD_MODEL,
             "ollama": settings.OLLAMA_MODEL,
             "longcat": settings.LONGCAT_MODEL,
+            "coarena": settings.COARENA_MODEL,
         }.get(settings.ACTIVE_LLM_PROVIDER, settings.LLM_MODEL)
         log_system_event("model", f"模型连接测试成功: {active_model}（{settings.ACTIVE_LLM_PROVIDER}）")
         return {"code": 200, "message": "success", "data": {"ok": True, "detail": f"模型响应：{text[:50]}"}}
@@ -336,13 +444,14 @@ async def list_llm_models(provider: str = "aliyun", current: User = Depends(get_
     控制台「账号免费额度剩余量/过期时间/状态」为账号级数据，
     由 /bailian/quota 端点配合用户 Cookie 实时获取（响应附控制台直达链接）。
     """
-    if provider not in ("aliyun", "amd", "ollama", "longcat"):
+    if provider not in ("aliyun", "amd", "ollama", "longcat", "coarena"):
         provider = "aliyun"
     current_model = {
         "aliyun": settings.LLM_MODEL,
         "amd": settings.AMD_MODEL,
         "ollama": settings.OLLAMA_MODEL,
         "longcat": settings.LONGCAT_MODEL,
+        "coarena": settings.COARENA_MODEL,
     }[provider]
     available = list_provider_models(provider)
     fetch_ok = bool(available)
@@ -362,6 +471,10 @@ async def list_llm_models(provider: str = "aliyun", current: User = Depends(get_
                 cur = settings.OCR_MODEL if settings.OCR_PROVIDER == "amd" else ""
             else:
                 cur = settings.AMD_MODEL
+        elif provider == "longcat":
+            cur = settings.LONGCAT_MODEL
+        elif provider == "coarena":
+            cur = settings.COARENA_MODEL
         elif category == "audio":
             cur = settings.TTS_MODEL if usage == "tts" else settings.ASR_MODEL
         else:
@@ -470,6 +583,36 @@ async def list_llm_models(provider: str = "aliyun", current: User = Depends(get_
                 models.append(_row(mid, mid, "-", "-", 0, "接口返回的其他模型（未在官方目录中）",
                                    "text", True, True))
         directory_ok = True
+    elif provider == "coarena":
+        # coarena 目录 pricing 全 0 只是标价，真实免费名单按账号动态下发：
+        # 已配置 Key 时用最小调用实测（命中 402 即从文案解析完整名单），未配置只标注价
+        directory = fetch_coarena_directory()
+        tier = probe_coarena_free_tier(directory)
+        coarena_verified_at = (datetime.now().strftime("%Y-%m-%d %H:%M") if tier else None)
+        for m in directory:
+            ctx = f"{m['context'] // 1000}K" if m["context"] else "-"
+            desc = m["desc"] or f"{m['vendor']} · 上下文 {ctx}"
+            if tier is None:
+                is_free = bool(m["free"])
+                quota = "标价免费" if m["free"] else "付费"
+                free_state = "unverified"
+            elif m["id"] in tier["free_ids"]:
+                is_free, quota, free_state = True, "每日免费", "free"
+            elif m["id"] in tier["paid_ids"] or tier["complete"]:
+                is_free, quota, free_state = False, "付费", "paid"
+            else:
+                is_free = bool(m["free"])
+                quota = "标价免费" if m["free"] else "付费"
+                free_state = "unverified"
+            row = _row(m["id"], m["name"], quota, "每日 00:00 UTC 重置", 0, desc, "text",
+                       is_free, m["id"] in avail_set)
+            row["free_state"] = free_state
+            row["vision"] = m["vision"]
+            row["context"] = m["context"]
+            row["max_output"] = m["max_output"]
+            row["vendor"] = m["vendor"]
+            models.append(row)
+        directory_ok = bool(directory)
     else:
         for mid in available:
             models.append(_row(mid, mid, "-", "-", 0, "", _guess_category(mid), False, True))
@@ -501,26 +644,33 @@ async def list_llm_models(provider: str = "aliyun", current: User = Depends(get_
         console_urls = LONGCAT_CONSOLE_URLS
         quota_note = ("LongCat 仅提供对话（LLM）模型，目录来自官方文档；"
                       "Embedding 检索不受切换影响，始终使用阿里百炼。")
+    elif provider == "coarena":
+        console_urls = COARENA_CONSOLE_URLS
+        quota_note = ("coarena 每日免费额度仅限官方按账号下发的一部分模型——官方目录所有模型标价均为 0，"
+                      "标价不可作数；已配置 Key 时，点击「获取模型列表」会用 1 token 最小调用实测免费名单"
+                      "（命中付费模型时官方 402 文案会附带完整免费名单，自动解析后标注「每日免费/付费」）。"
+                      "额度每日 00:00 UTC 重置；限流 30 请求/分钟、2 并发。"
+                      "OpenAI 兼容地址 https://coarena.ai/api/v1，Anthropic 兼容地址 https://coarena.ai/api。"
+                      "Embedding 检索不受切换影响，始终使用阿里百炼。")
     else:
         console_urls = BAILIAN_CONSOLE_URLS
         quota_note = ("阿里云未提供基于 DashScope API Key 的额度/余额查询公开接口，"
                       "精确剩余额度与到期时间请点击控制台链接查看（需阿里云账号登录）。")
+    _key_of = {"aliyun": settings.LLM_API_KEY, "amd": settings.AMD_API_KEY, "ollama": "",
+               "longcat": settings.LONGCAT_API_KEY, "coarena": settings.COARENA_API_KEY}
+    _base_of = {"aliyun": settings.LLM_API_BASE, "amd": settings.AMD_API_BASE,
+                "ollama": settings.OLLAMA_API_BASE, "longcat": settings.LONGCAT_API_BASE,
+                "coarena": settings.COARENA_API_BASE}
+    _configured_of = {"aliyun": bool(settings.LLM_API_KEY), "amd": bool(settings.AMD_API_KEY),
+                      "ollama": bool(settings.OLLAMA_API_BASE), "longcat": bool(settings.LONGCAT_API_KEY),
+                      "coarena": bool(settings.COARENA_API_KEY)}
     key_info = {
         "provider": provider,
         "provider_name": {"aliyun": "阿里云百炼", "amd": "AMD GPU Cloud", "ollama": "本地 Ollama",
-                          "longcat": "LongCat"}.get(provider, provider),
-        "api_key_masked": _mask(
-            settings.LLM_API_KEY if provider == "aliyun"
-            else (settings.AMD_API_KEY if provider == "amd"
-                  else (settings.LONGCAT_API_KEY if provider == "longcat" else ""))),
-        "api_key_configured": bool(
-            settings.LLM_API_KEY if provider == "aliyun"
-            else (settings.AMD_API_KEY if provider == "amd"
-                  else (settings.LONGCAT_API_KEY if provider == "longcat" else settings.OLLAMA_API_BASE))),
-        "api_base": (
-            settings.LLM_API_BASE if provider == "aliyun"
-            else (settings.AMD_API_BASE if provider == "amd"
-                  else (settings.LONGCAT_API_BASE if provider == "longcat" else settings.OLLAMA_API_BASE))),
+                          "longcat": "LongCat", "coarena": "coarena"}.get(provider, provider),
+        "api_key_masked": _mask(_key_of.get(provider, "")),
+        "api_key_configured": _configured_of.get(provider, False),
+        "api_base": _base_of.get(provider, ""),
         "current_model": current_model,
         "embedding_model": settings.EMBEDDING_MODEL,
         "vision_provider": settings.VISION_PROVIDER,
@@ -532,10 +682,19 @@ async def list_llm_models(provider: str = "aliyun", current: User = Depends(get_
         "ocr_model": settings.OCR_MODEL,
         "available_count": len(available),
         "free_count": sum(1 for m in models if m["is_free"]),
+        # coarena：免费名单是否已用账号 Key 实测（其余提供商无此概念，返回 null）
+        "free_verified": (any(m.get("free_state") in ("free", "paid") for m in models)
+                          if provider == "coarena" else None),
+        # coarena 实测时刻与 402 文案解析出的免费名单（带时间戳，供前端标签展示）
+        "free_verified_at": (coarena_verified_at if provider == "coarena" else None),
+        "free_names": ([m["name"] for m in models if m.get("free_state") == "free"]
+                       if provider == "coarena" else None),
         "console_urls": console_urls,
         "quota_note": quota_note,
         "qwen3_8_available": is_qwen3_8_available(),
-        "directory_ok": bool(directory_ok) if provider in ("aliyun", "amd") else None,
+        "directory_ok": bool(directory_ok) if provider in ("aliyun", "amd", "coarena") else None,
+        # coarena 当日额度用量（/limits 需 Key；未配置或失败为 null）
+        "limits": fetch_coarena_limits() if provider == "coarena" else None,
     }
 
     log_system_event("model", f"拉取 {provider} 模型列表: /models 返回 {len(available)} 个")
@@ -582,6 +741,7 @@ async def model_status(current: User = Depends(get_current_user)):
         "amd": "AMD GPU Cloud",
         "ollama": "本地 Ollama",
         "longcat": "LongCat",
+        "coarena": "coarena",
         "local": "本地引擎",
     }
 
@@ -590,6 +750,7 @@ async def model_status(current: User = Depends(get_current_user)):
             "amd": settings.AMD_MODEL,
             "ollama": settings.OLLAMA_MODEL,
             "longcat": settings.LONGCAT_MODEL,
+            "coarena": settings.COARENA_MODEL,
         }.get(p, settings.LLM_MODEL)
 
     def _row(key: str, label: str, description: str, usage: str, provider: str,
@@ -636,6 +797,9 @@ async def model_status(current: User = Depends(get_current_user)):
         {"key": "longcat", "label": provider_labels["longcat"],
          "configured": bool(settings.LONGCAT_API_KEY), "active": active == "longcat",
          "base_url": settings.LONGCAT_API_BASE or "", "model": settings.LONGCAT_MODEL},
+        {"key": "coarena", "label": provider_labels["coarena"],
+         "configured": bool(settings.COARENA_API_KEY), "active": active == "coarena",
+         "base_url": settings.COARENA_API_BASE or "", "model": settings.COARENA_MODEL},
     ]
 
     models = [
@@ -644,8 +808,9 @@ async def model_status(current: User = Depends(get_current_user)):
              _provider_model(active),
              {"aliyun": bool(settings.LLM_API_KEY), "amd": bool(settings.AMD_API_KEY),
               "ollama": bool(settings.OLLAMA_API_BASE),
-              "longcat": bool(settings.LONGCAT_API_KEY)}.get(active, False),
-             chain="激活 Provider 优先，失败按 阿里百炼/AMD/Ollama/LongCat 顺序降级"),
+              "longcat": bool(settings.LONGCAT_API_KEY),
+              "coarena": bool(settings.COARENA_API_KEY)}.get(active, False),
+             chain="激活 Provider 优先，失败按 阿里百炼/AMD/Ollama/LongCat/coarena 顺序降级"),
         _row("embedding", "向量模型", "知识库文档切片向量化与检索",
              "知识库入库、RAG 语义检索", "aliyun", settings.EMBEDDING_MODEL,
              bool(settings.LLM_API_KEY)),
@@ -682,7 +847,7 @@ async def model_status(current: User = Depends(get_current_user)):
             "providers": providers,
             "breakers": breaker_status(),
             "note": "AMD GPU Cloud 为默认底座；任一提供商连续失败 3 次进入 60s 熔断，"
-                    "自动切换降级链（阿里百炼 → AMD → Ollama → LongCat → 模板兜底）。",
+                    "自动切换降级链（阿里百炼 → AMD → Ollama → LongCat → coarena → 模板兜底）。",
         },
     }
 
@@ -704,6 +869,7 @@ async def system_status(current: User = Depends(get_current_user)):
         "amd": settings.AMD_MODEL,
         "ollama": settings.OLLAMA_MODEL,
         "longcat": settings.LONGCAT_MODEL,
+        "coarena": settings.COARENA_MODEL,
     }.get(settings.ACTIVE_LLM_PROVIDER, settings.LLM_MODEL)
     return {
         "code": 200,
@@ -793,13 +959,71 @@ async def delete_user(
     current: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """删除用户（仅管理员；不能删除自己）"""
+    """删除用户（仅管理员；不能删除自己）
+
+    users 被 5 张业务表外键引用且库中未设 ON DELETE 级联，直接删用户会被
+    PostgreSQL 拒绝（500）。这里按「删账号 = 一并清理个人数据」处理：先删任务
+    （含步骤）、报告、查询/问答历史、识别记录与知识库文档，最后删用户；
+    文件删除放在事务提交之后，提交失败不会先丢文件。
+    """
     if user_id == current.id:
         raise HTTPException(status_code=400, detail="不能删除自己的账号")
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
+    active = (
+        db.query(AgentTask.id)
+        .filter(
+            AgentTask.user_id == user_id,
+            AgentTask.status.in_(("pending", "running", "awaiting_approval")),
+        )
+        .first()
+    )
+    if active:
+        raise HTTPException(status_code=400, detail="该用户有进行中的任务，请先取消任务后再删除")
+
+    username = user.username
+    files = []
+
+    vision_rows = db.query(VisionHistory).filter(VisionHistory.user_id == user_id).all()
+    files += [Path(VISION_UPLOAD_DIR) / r.image_path for r in vision_rows if r.image_path]
+    for r in vision_rows:
+        db.delete(r)
+
+    docs = db.query(KbDocument).filter(KbDocument.user_id == user_id).all()
+    files += [Path(d.source_path) for d in docs if d.source_path]
+    for d in docs:
+        db.delete(d)  # 分片由 relationship 级联删除
+
+    db.query(QueryHistory).filter(QueryHistory.user_id == user_id).delete(synchronize_session=False)
+    db.query(RagHistory).filter(RagHistory.user_id == user_id).delete(synchronize_session=False)
+
+    task_ids = [tid for (tid,) in db.query(AgentTask.id).filter(AgentTask.user_id == user_id).all()]
+    if task_ids:
+        db.query(AgentTaskStep).filter(AgentTaskStep.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(AgentTask).filter(AgentTask.id.in_(task_ids)).delete(synchronize_session=False)
+    report_count = (
+        db.query(AnalysisReport)
+        .filter(AnalysisReport.user_id == user_id)
+        .delete(synchronize_session=False)
+    )
+
     db.delete(user)
-    db.commit()
-    log_system_event("admin", f"用户 {user.username} 已被删除（操作人: {current.username}）")
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="该用户仍有关联数据，删除失败")
+
+    for path in files:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    delete_user_preferences(user_id)
+    log_system_event(
+        "admin",
+        f"用户 {username} 已被删除（清理任务 {len(task_ids)} / 报告 {report_count} / "
+        f"文档 {len(docs)}；操作人: {current.username}）",
+    )
     return {"code": 200, "message": "success", "data": {"id": user_id}}

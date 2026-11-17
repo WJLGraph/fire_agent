@@ -18,7 +18,7 @@ const emit = defineEmits(['refresh-logs'])
 const users = ref([])
 const loadingUsers = ref(false)
 
-const fetchUsers = async () => {
+const fetchUsers = async (manual = false) => {
   loadingUsers.value = true
   try {
     const res = await fetchUsersRaw()
@@ -28,7 +28,11 @@ const fetchUsers = async () => {
       users.value = []
       return
     }
-    if (json.code === 200) users.value = json.data
+    if (json.code === 200) {
+      users.value = json.data
+      // 手动刷新给提示窗确认；变更后的自动回刷保持静默（各自已有操作 toast）
+      if (manual) ElMessage.success('用户列表已刷新')
+    }
   } catch {
     /* api/http 已统一处理 401 */
   } finally {
@@ -96,7 +100,7 @@ defineExpose({ fetchUsers })
         <span class="kb-ans__t">用户权限管理</span>
         <span class="badge badge--muted mono">{{ users.length }} users</span>
         <span class="sq-panel__sp"></span>
-        <button class="vbtn vbtn--ghost" :disabled="loadingUsers" @click="fetchUsers">
+        <button class="vbtn vbtn--ghost" :disabled="loadingUsers" @click="fetchUsers(true)">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/><path d="M16.5 3.5v3h-3"/></svg>
           刷新
         </button>

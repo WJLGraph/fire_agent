@@ -50,16 +50,16 @@
 │  文件存储（知识库原件 KB_UPLOAD_DIR）/ 识别图片                  │
 └──────────────────────────────────────────────────────────────┘
         │                    │                    │
-   阿里百炼 DashScope    AMD GPU Cloud        Ollama / LongCat
-   （LLM/Embedding/      （text/vision/         （本地或第三方
-     Vision/ASR/TTS）      speech/ocr）           兼容 OpenAI 协议）
+   阿里百炼 DashScope    AMD GPU Cloud     Ollama / LongCat / coarena
+   （LLM/Embedding/      （text/vision/      （本地或第三方 OpenAI 兼容；
+     Vision/ASR/TTS）      speech/ocr）        coarena 仅 LLM 每日免费额度）
 ```
 
 **核心能力**：
 
 - **多智能体编排**：LangGraph `StateGraph` 8 节点，含并行 fan-out/join、反思重试、报告评审循环与 HITL 中断恢复；
 - **流式交付**：Agent 任务 SSE 节点级进度 + 报告增量；RAG 问答 SSE 打字机；
-- **四提供商 LLM**：统一 `llm_invoker` 重试 / 熔断 / 链式降级 / 规则兜底；
+- **五提供商 LLM**：统一 `llm_invoker` 重试 / 熔断 / 链式降级 / 规则兜底；
 - **AMD 四类能力**：大语言 / 视觉 / 语音合成 / 文档识别，管理端可一键切换；
 - **知识库**：四层 PDF 提取 + 中文切分 + 混合检索 + 重排 + Adaptive RAG + 文档全文与原件接口；
 - **可观测与质量**：Langfuse 链路追踪、golden set 回归评估、AgentGauntlet 红队故障注入。
@@ -79,7 +79,7 @@
 | 驱动 | psycopg[binary] | 3.3.6 | PostgreSQL 连接 |
 | 编排 | langgraph | 0.2.64 | StateGraph / interrupt / checkpointer |
 | LLM 框架 | langchain | 0.3.17 | Prompt / 工具 / 回调 |
-| OpenAI 兼容 | langchain-openai | 0.3.0 | AMD / LongCat / Ollama |
+| OpenAI 兼容 | langchain-openai | 0.3.0 | AMD / LongCat / Ollama / coarena |
 | 百炼 SDK | dashscope | 1.27.7 | 百炼 LLM / Embedding / ASR / TTS |
 | 检查点 | langgraph-checkpoint-postgres | 2.0.15 | PostgresSaver（降级 MemorySaver） |
 | PDF 提取 | pdfplumber / pypdf / PyMuPDF | — | 三层文本提取 |
@@ -374,7 +374,7 @@ running → awaiting_approval → running → completed
 
 ## 7. LLM 接入与降级
 
-### 7.1 四提供商
+### 7.1 五提供商
 
 | 提供商 | 配置 | 默认模型 | 说明 |
 | ------ | ---- | -------- | ---- |
@@ -382,14 +382,15 @@ running → awaiting_approval → running → completed
 | AMD GPU Cloud | `AMD_API_KEY` / `AMD_API_BASE` | `DeepSeek-V4-Flash` | OpenAI 兼容；四类能力目录 |
 | Ollama | `OLLAMA_API_BASE` | `qwen2.5:7b` | 本地部署 |
 | LongCat | `LONGCAT_API_KEY` / `LONGCAT_API_BASE` | `LongCat-2.5-Preview` | OpenAI 兼容；静态目录 + `/models` 校验 |
+| coarena | `COARENA_API_KEY` / `COARENA_API_BASE` | `gemini-3-8-flash` | OpenAI 兼容（仅 LLM）；账号级每日免费名单，目录免 Key 实时拉取 |
 
-`ACTIVE_LLM_PROVIDER=aliyun|amd|ollama|longcat` 决定主提供商。
+`ACTIVE_LLM_PROVIDER=aliyun|amd|ollama|longcat|coarena` 决定主提供商。
 
 ### 7.2 统一调用层 `llm_invoker`
 
 - **重试**：指数退避 1s / 2s / 4s，最多 3 次；
 - **熔断**：连续 3 次失败进入 60s 冷却（`_Breaker`，`breaker_status()` 对外暴露）；
-- **降级链**：激活提供商优先，其余按 `aliyun → amd → ollama → longcat` 顺序尝试；
+- **降级链**：激活提供商优先，其余按 `aliyun → amd → ollama → longcat → coarena` 顺序尝试；
 - **规则兜底**：全部失败时走关键词 / 模板逻辑，任务不失败；
 - **审计**：每次调用返回 `provider` / `model` / `tokens` / `degraded`，写入任务与报告。
 - 对外接口：`invoke_llm`、`invoke_structured`、`stream_llm`。
@@ -580,6 +581,7 @@ docker compose --profile langfuse up -d --build
 **LLM 与能力扩展**
 
 - 新增 **LongCat** 提供商：`LONGCAT_API_KEY` / `LONGCAT_API_BASE` / `LONGCAT_MODEL`，`llm_invoker` 降级链扩为四提供商；管理端静态目录 + `/models` 校验
+- 新增 **coarena** 提供商（第五家，仅 LLM）：`COARENA_API_KEY` / `COARENA_API_BASE` / `COARENA_MODEL`，降级链扩为五提供商；免 Key 实时目录 + 1-token 实测账号级每日免费名单（目录标价全 0 不可作数，以官方 402 文案为准）。实测命中免费名单为 **GPT-6 Luna（gpt-6-luna）/ Gemini 3.8 Flash（gemini-3-8-flash）/ DeepSeek V4.1 Flash 1017（deepseek-v4-1-flash-1017）** 三款，均为 128K 上下文 / 16K 输出、支持视觉/工具/JSON Schema/推理档位，每日 00:00 UTC 重置；管理端展示「N 个今日免费 · 实测于 <时间戳>」徽章与实测免费名单标签，`/limits` 今日额度透传，一键「使用」切换
 - **AMD GPU Cloud 四类能力**：目录抓取支持 `text` / `vision` / `speech` / `ocr`，tier 区分免费 / 限额免费 / 付费
 - 新增 `TTS_PROVIDER`（百炼失败自动 AMD OmniVoice `/audio/speech`）、`OCR_PROVIDER`（AMD `MinerU2.5-Pro` → 本地 RapidOCR）
 - `TTS` 错误透传（欠费 code + message）

@@ -1363,6 +1363,7 @@ async def get_agent_status(
                 "amd": settings.AMD_MODEL,
                 "ollama": settings.OLLAMA_MODEL,
                 "longcat": settings.LONGCAT_MODEL,
+                "coarena": settings.COARENA_MODEL,
             }.get(settings.ACTIVE_LLM_PROVIDER, settings.LLM_MODEL),
             "active_task": ({"id": active.id, "query": active.user_query,
                              "status": active.status, "current_step": active.current_step}

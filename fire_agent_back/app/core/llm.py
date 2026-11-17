@@ -6,9 +6,11 @@ LangChain LLM & Embedding 客户端 — 多提供商支持
   - amd:     AMD GPU Cloud（OpenAI 兼容格式）
   - ollama:  本地 Ollama（OpenAI 兼容格式，无需 API Key）
   - longcat: LongCat API（OpenAI 兼容格式，仅 LLM）
+  - coarena: coarena Model API（OpenAI 兼容格式，仅 LLM；每日免费额度限特定模型）
 """
 from datetime import datetime
 import base64
+import re
 
 import httpx
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
@@ -32,6 +34,8 @@ def get_llm(**kwargs) -> ChatOpenAI | None:
         return _get_ollama_llm(**kwargs)
     if provider == "longcat":
         return _get_longcat_llm(**kwargs)
+    if provider == "coarena":
+        return _get_coarena_llm(**kwargs)
     return _get_aliyun_llm(**kwargs)
 
 
@@ -259,6 +263,8 @@ def llm_available() -> bool:
         return bool(settings.OLLAMA_API_BASE)  # 本地 Ollama 无需 API Key
     if provider == "longcat":
         return bool(settings.LONGCAT_API_KEY)
+    if provider == "coarena":
+        return bool(settings.COARENA_API_KEY)
     return bool(settings.LLM_API_KEY)
 
 
@@ -284,6 +290,10 @@ def list_provider_models(provider: str | None = None) -> list[str]:
         key = settings.LONGCAT_API_KEY
         if not key:
             return []
+    elif provider == "coarena":
+        # coarena /models 无需 Key 即可拉取实时目录（免费模型随官方调整）
+        base = settings.COARENA_API_BASE or "https://coarena.ai/api/v1"
+        key = settings.COARENA_API_KEY
     else:  # aliyun
         base = settings.LLM_API_BASE or "https://dashscope.aliyuncs.com/compatible-mode/v1"
         key = settings.LLM_API_KEY
@@ -292,7 +302,7 @@ def list_provider_models(provider: str | None = None) -> list[str]:
     try:
         resp = httpx.get(
             f"{base.rstrip('/')}/models",
-            headers={"Authorization": f"Bearer {key}"},
+            headers={"Authorization": f"Bearer {key}"} if key else {},
             timeout=15,
         )
         resp.raise_for_status()
@@ -392,6 +402,150 @@ def _get_longcat_llm(**kwargs) -> ChatOpenAI | None:
         timeout=45,
         max_retries=1,
     )
+
+
+# ===================== coarena =====================
+
+def _get_coarena_llm(**kwargs) -> ChatOpenAI | None:
+    """coarena LLM 实例（OpenAI 兼容接口，仅对话模型；不透传百炼专有 extra_body）
+
+    限流 30 请求/分钟、2 并发；每日免费额度用尽返回 429 insufficient_quota，
+    00:00 UTC 重置，由 llm_invoker 降级链兜底。
+    """
+    if not settings.COARENA_API_KEY:
+        return None
+    return ChatOpenAI(
+        model=kwargs.get("model", settings.COARENA_MODEL),
+        api_key=settings.COARENA_API_KEY,
+        base_url=settings.COARENA_API_BASE or "https://coarena.ai/api/v1",
+        temperature=kwargs.get("temperature", 0.1),
+        max_tokens=kwargs.get("max_tokens", 2048),
+        timeout=45,
+        max_retries=1,
+    )
+
+
+def fetch_coarena_directory() -> list[dict]:
+    """coarena 官方实时模型目录（GET /models 无需 Key）。
+
+    注意：目录中所有模型 pricing 均为 "0"，但免费额度实际仅限官方按账号下发的
+    一部分模型（402 报错文案为准）——pricing 只能作为「标价」展示，
+    真实免费名单用 probe_coarena_free_tier() 实测，见该函数说明。
+    """
+    base = (settings.COARENA_API_BASE or "https://coarena.ai/api/v1").rstrip("/")
+    try:
+        resp = httpx.get(f"{base}/models", timeout=15)
+        resp.raise_for_status()
+        out = []
+        for m in resp.json().get("data", []):
+            mid = m.get("id")
+            if not mid:
+                continue
+            pricing = m.get("pricing") or {}
+            caps = m.get("capabilities") or {}
+            out.append({
+                "id": mid,
+                "name": m.get("display_name") or mid,
+                "free": str(pricing.get("prompt", "")) == "0" and str(pricing.get("completion", "")) == "0",
+                "vision": bool(caps.get("vision")),
+                "context": int(m.get("context_length") or 0),
+                "max_output": int(m.get("max_completion_tokens") or m.get("max_tokens") or 0),
+                "vendor": m.get("owned_by") or "",
+                "lifecycle": m.get("lifecycle") or "",
+                "desc": m.get("description") or "",
+            })
+        return out
+    except Exception:
+        return []
+
+
+_COARENA_PROBE_MAX = 6
+_COARENA_FREE_SENT_RE = re.compile(r"free accounts can use (.+?)(?=\.\s|\.$|,\s*add\b|$)", re.I)
+_COARENA_PAID_FIRST_RE = re.compile(r"claude-(opus|fable)|gpt-6-1")
+
+
+def _coarena_norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def probe_coarena_free_tier(models: list[dict]) -> dict | None:
+    """coarena 账号级「今日免费名单」实测（需 Key）。
+
+    官方目录 pricing 全 0 不可作数，权威名单在 402 报错文案里
+    （"... is not part of the free tier. Free accounts can use A, B and C."）。
+    用 max_tokens=1 的最小请求逐模型探测：
+      - 200            → 免费可用；
+      - 402 / "not part of the free tier" → 付费，并尝试从文案解析完整免费名单提前收工；
+      - 429 insufficient_quota → 免费但今日额度已用尽（仍算免费模型）。
+    旗舰高价模型优先探测（大概率第一次就拿到 402 完整名单）。
+    返回 {"free_ids", "paid_ids", "complete", "source"}；未配置 Key 或目录为空返回 None。
+    """
+    key = settings.COARENA_API_KEY
+    if not key or not models:
+        return None
+    base = (settings.COARENA_API_BASE or "https://coarena.ai/api/v1").rstrip("/")
+    headers = {"Authorization": f"Bearer {key}"}
+    name_map: dict[str, str] = {}
+    for m in models:
+        for k in (_coarena_norm(m.get("name")), _coarena_norm(m.get("id"))):
+            if k:
+                name_map.setdefault(k, m["id"])
+    free: set[str] = set()
+    paid: set[str] = set()
+    probed = 0
+    order = sorted(models, key=lambda m: 0 if _COARENA_PAID_FIRST_RE.search(m["id"]) else 1)
+    for m in order:
+        if probed >= _COARENA_PROBE_MAX:
+            break
+        probed += 1
+        try:
+            resp = httpx.post(
+                f"{base}/chat/completions", headers=headers, timeout=20,
+                json={"model": m["id"], "messages": [{"role": "user", "content": "ping"}],
+                      "max_tokens": 1},
+            )
+        except Exception:
+            continue
+        if resp.status_code == 200:
+            free.add(m["id"])
+            continue
+        msg = ""
+        try:
+            msg = str((resp.json().get("error") or {}).get("message") or "")
+        except Exception:
+            pass
+        if resp.status_code == 402 or "not part of the free tier" in msg:
+            paid.add(m["id"])
+            mo = _COARENA_FREE_SENT_RE.search(msg)
+            if mo:
+                listed = {name_map.get(_coarena_norm(n))
+                          for n in re.split(r",|\band\b", mo.group(1))}
+                listed.discard(None)
+                if listed:
+                    return {"free_ids": listed | free, "paid_ids": paid,
+                            "complete": True, "source": "402_message"}
+        elif resp.status_code == 429 and "free" in msg.lower():
+            free.add(m["id"])
+    return {"free_ids": free, "paid_ids": paid,
+            "complete": probed >= len(models), "source": "probe"}
+
+
+def fetch_coarena_limits() -> dict | None:
+    """coarena 当日额度用量与限流（GET /limits 需 Key；未配置或失败返回 None）"""
+    if not settings.COARENA_API_KEY:
+        return None
+    base = (settings.COARENA_API_BASE or "https://coarena.ai/api/v1").rstrip("/")
+    try:
+        resp = httpx.get(
+            f"{base}/limits",
+            headers={"Authorization": f"Bearer {settings.COARENA_API_KEY}"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
 
 
 def is_qwen3_8_available() -> bool:

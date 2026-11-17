@@ -17,6 +17,7 @@ import BackHomeButton from '@/components/base/BackHomeButton.vue'
 import { ref, reactive, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
+import { useRequest } from '@/composables/useRequest'
 import {
   fetchStatus as fetchStatusApi,
   fetchConfig as fetchConfigApi,
@@ -37,7 +38,10 @@ const status = ref(null)
 const config = ref(null)
 const logs = ref([])
 const loadingStatus = ref(false)
-const loadingLogs = ref(false)
+// 日志：30s 定时刷新与手动刷新可能重叠，用序号丢弃过期响应
+const { loading: loadingLogs, seq: logsSeq, run: runLogs } = useRequest({
+  onError: () => ElMessage.error('获取日志失败'),
+})
 
 // ====== 可编辑配置表单（与「模型接入」Tab 共用同一份 reactive） ======
 const configForm = reactive({
@@ -68,6 +72,10 @@ const configForm = reactive({
   longcat_api_key: '',
   longcat_api_base: 'https://api.longcat.chat/openai',
   longcat_model: 'LongCat-2.5-Preview',
+  // coarena（每日免费额度限特定模型，目录实时拉取）
+  coarena_api_key: '',
+  coarena_api_base: 'https://coarena.ai/api/v1',
+  coarena_model: 'gemini-3-8-flash',
   // 知识库
   kb_chunk_size: 500,
   kb_chunk_overlap: 50,
@@ -79,6 +87,8 @@ const agentForm = reactive({
   orchestrator_temperature: 0.2,
   report_temperature: 0.4,
   max_agents: 5,
+  require_approval: true,
+  llm_stream_enabled: true,
 })
 
 // ====== 拉取系统状态 ======
@@ -125,12 +135,17 @@ const fetchConfig = async () => {
         // longcat_api_key 不回填（后端返回的是脱敏值，回填后再保存会把掩码当真实密钥写回）
         longcat_api_base: m.longcat_api_base || 'https://api.longcat.chat/openai',
         longcat_model: m.longcat_model || 'LongCat-2.5-Preview',
+        // coarena_api_key 不回填（脱敏值回写会把掩码当真实密钥）
+        coarena_api_base: m.coarena_api_base || 'https://coarena.ai/api/v1',
+        coarena_model: m.coarena_model || 'gemini-3-8-flash',
         // 知识库
         kb_chunk_size: json.data.rag?.kb_chunk_size || 500,
         kb_chunk_overlap: json.data.rag?.kb_chunk_overlap || 50,
         kb_top_k: json.data.rag?.kb_top_k || 5,
       })
       Object.assign(agentForm, json.data.agent || {})
+      // 流式开关在后端 rag 段（LLM_STREAM_ENABLED），agent 段不含它，需单独回填否则开关恒显初值
+      agentForm.llm_stream_enabled = json.data.rag?.llm_stream_enabled ?? agentForm.llm_stream_enabled
     }
   } catch {
     ElMessage.error('获取配置失败')
@@ -138,16 +153,29 @@ const fetchConfig = async () => {
 }
 
 // ====== 拉取日志 ======
-const fetchLogs = async () => {
-  loadingLogs.value = true
-  try {
-    const json = await fetchLogsApi()
-    if (json.code === 200) logs.value = json.data
-  } catch {
-    ElMessage.error('获取日志失败')
-  } finally {
-    loadingLogs.value = false
+const fetchLogs = () => runLogs(async (mySeq) => {
+  const json = await fetchLogsApi()
+  if (mySeq !== logsSeq.value) return false
+  if (json.code === 200) {
+    logs.value = json.data
+    return true
   }
+  return false
+})
+// 手动刷新：完成后给提示窗确认（失败由 useRequest onError 统一报错）
+const onRefreshLogs = async () => {
+  if (await fetchLogs()) ElMessage.success('日志已刷新')
+}
+
+// 保存/切换配置后后端已同步写入配置日志：状态与日志一起立即刷新，
+// 不再等 30s 轮询或手动切到日志 Tab 才看到变更记录
+const onRefreshStatus = () => {
+  fetchStatus()
+  fetchLogs()
+}
+const onRefreshConfig = () => {
+  fetchConfig()
+  fetchLogs()
 }
 
 // ====== 用户管理 Tab 引用（重复点击 Tab 时复用原「点击即刷新」行为） ======
@@ -196,11 +224,11 @@ onUnmounted(() => {
       <div class="col-scroll" :class="{ 'col-scroll--fit': activeTab === 'overview' || activeTab === 'logs' }">
         <div class="atabs anim" style="--d:40ms">
           <button class="atabs__i" :class="{ 'is-on': activeTab === 'overview' }" @click="activeTab = 'overview'">系统总览</button>
-          <button v-if="auth.user?.role === 'admin'" class="atabs__i" :class="{ 'is-on': activeTab === 'users' }" @click="activeTab = 'users'; adminUsersRef?.fetchUsers()">用户管理</button>
+          <button v-if="auth.user?.role === 'admin'" class="atabs__i" :class="{ 'is-on': activeTab === 'users' }" @click="activeTab = 'users'; adminUsersRef?.fetchUsers(true)">用户管理</button>
           <button class="atabs__i" :class="{ 'is-on': activeTab === 'model' }" @click="activeTab = 'model'">模型接入</button>
           <button class="atabs__i" :class="{ 'is-on': activeTab === 'datasource' }" @click="activeTab = 'datasource'">数据源</button>
           <button class="atabs__i" :class="{ 'is-on': activeTab === 'agent' }" @click="activeTab = 'agent'">Agent 参数</button>
-          <button class="atabs__i" :class="{ 'is-on': activeTab === 'logs' }" @click="activeTab = 'logs'">运行日志</button>
+          <button class="atabs__i" :class="{ 'is-on': activeTab === 'logs' }" @click="activeTab = 'logs'; fetchLogs()">运行日志</button>
         </div>
 
       <!-- ====== Tab 内容（各 Tab 已拆分为独立组件） ====== -->
@@ -212,24 +240,24 @@ onUnmounted(() => {
       <AdminDatasource
         v-else-if="activeTab === 'datasource'"
         :config="config"
-        @refresh-status="fetchStatus"
+        @refresh-status="onRefreshStatus"
       />
       <AdminModel
         v-else-if="activeTab === 'model'"
         :config-form="configForm"
-        @refresh-status="fetchStatus"
-        @refresh-config="fetchConfig"
+        @refresh-status="onRefreshStatus"
+        @refresh-config="onRefreshConfig"
       />
       <AdminAgent
         v-else-if="activeTab === 'agent'"
         :agent-form="agentForm"
-        @refresh-config="fetchConfig"
+        @refresh-config="onRefreshConfig"
       />
       <AdminLogs
         v-else-if="activeTab === 'logs'"
         :logs="logs"
         :loading-logs="loadingLogs"
-        @refresh="fetchLogs"
+        @refresh="onRefreshLogs"
       />
       <AdminUsers
         v-else-if="activeTab === 'users'"

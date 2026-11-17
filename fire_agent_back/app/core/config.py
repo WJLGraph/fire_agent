@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     # 高德地图 Key
     AMAP_KEY: str = ""
 
-    # 活跃 LLM 提供商（aliyun | amd | ollama | longcat）
+    # 活跃 LLM 提供商（aliyun | amd | ollama | longcat | coarena）
     ACTIVE_LLM_PROVIDER: str = "aliyun"
 
     # 模型 API — 阿里百炼（兼容 OpenAI 格式）
@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     LONGCAT_API_KEY: str = ""
     LONGCAT_API_BASE: str = "https://api.longcat.chat/openai"
     LONGCAT_MODEL: str = "LongCat-2.5-Preview"
+
+    # 模型 API — coarena（OpenAI 兼容格式，仅 LLM；每日免费额度仅限特定模型，目录实时拉取）
+    COARENA_API_KEY: str = ""
+    COARENA_API_BASE: str = "https://coarena.ai/api/v1"
+    COARENA_MODEL: str = "gemini-3-8-flash"
 
     # Qwen3.8-Flash-Next 可用时间窗口（空表示不限）
     QWEN3_8_FLASH_START: str = ""

@@ -7,6 +7,7 @@
  * 本组件只负责展示与轮询；终止/重试动作交给父组件复用既有 API 逻辑。
  */
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import { fetchTasks } from '@/api/agent'
 
 const props = defineProps({
@@ -108,14 +109,20 @@ const progressPercent = (t) => {
   return Math.min(100, Math.round((p.done / (p.total || 7)) * 100))
 }
 
-const refresh = async () => {
+const refresh = async (manual = false) => {
   if (!props.modelValue) return
   loading.value = !tasks.value.length
   try {
     const json = await fetchTasks()
-    if (json.code === 200 && Array.isArray(json.data)) tasks.value = json.data
-  } catch {
-    /* 静默：抽屉轮询失败不打扰主流程 */
+    if (json.code === 200 && Array.isArray(json.data)) {
+      tasks.value = json.data
+      if (manual) ElMessage.success('任务列表已刷新')
+    } else if (manual) {
+      ElMessage.error(json.detail || json.message || '刷新任务列表失败')
+    }
+  } catch (e) {
+    // 轮询失败静默不打扰主流程；手动点击必须给反馈
+    if (manual) ElMessage.error('刷新失败: ' + (e.message || '网络错误'))
   } finally {
     loading.value = false
   }
@@ -214,7 +221,7 @@ defineExpose({ refresh })
             </button>
             <button class="tp__tab" :class="{ 'is-on': tab === 'done' }" :aria-pressed="tab === 'done'" @click="tab = 'done'">已结束</button>
             <span class="tp__sp"></span>
-            <button class="tp__refresh" :disabled="loading" aria-label="立即刷新任务列表" title="立即刷新" @click="refresh">
+            <button class="tp__refresh" :disabled="loading" aria-label="立即刷新任务列表" title="立即刷新" @click="refresh(true)">
               <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M16.4 8.4A6.6 6.6 0 1 0 10 16.6a6.6 6.6 0 0 0 4.6-1.9"/><path d="M16.6 3.6v5h-5"/></svg>
               刷新
             </button>

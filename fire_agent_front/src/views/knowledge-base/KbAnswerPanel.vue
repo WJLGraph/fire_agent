@@ -99,12 +99,15 @@ const onBodyClick = (e) => {
     <KbRetrievalPanel :retrieval="(result && result.retrieval) || streamMeta" />
 
     <!-- P2#18：回答流式生成中（打字机增量；来源引用在流结束后随 done 附上） -->
-    <div v-if="asking && (streamClean || streamThink)" class="kb-ans">
+    <div v-if="asking && (streamClean || streamThink)" class="kb-ans" :aria-busy="asking">
       <div class="kb-ans__hd">
         <span class="kb-ans__t">RAG 回答</span>
         <span class="kb-ans__live"><i></i>{{ streamClean ? '生成中' : '思考中' }}</span>
         <span class="kb-ans__sp"></span>
       </div>
+
+      <!-- 读屏只播报阶段切换：逐字增量不进 live 区，避免每个 chunk 打断朗读 -->
+      <p class="sr-only" role="status" aria-live="polite">{{ streamClean ? '回答生成中' : '深度思考中' }}</p>
 
       <!-- 流式思考过程（DeepSeek 同款：思考中展开实时滚动，首段回答到达自动收起） -->
       <div v-if="streamThink" class="kb-think kb-think--live" :class="{ open: thinkLiveOpen }">
@@ -168,6 +171,18 @@ const onBodyClick = (e) => {
 </template>
 
 <style scoped>
+/* 读屏专用：视觉隐藏但保留在无障碍树中 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
 .ka {
   display: flex;
   flex-direction: column;

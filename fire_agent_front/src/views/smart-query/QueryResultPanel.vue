@@ -7,6 +7,7 @@
  * 受控组件：结果数据、当前 Tab、图表 option 由父组件持有（Tab 用 v-model:activeTab 双向）。
  */
 import EChart from '@/components/chart/EChart.vue'
+import { ElMessage } from 'element-plus'
 import { speakState, speakText } from '@/utils/speech'
 import QueryResultMap from './QueryResultMap.vue'
 
@@ -61,7 +62,10 @@ const confKind = (v) => (String(v).toLowerCase() === 'high' ? 'high' : 'low')
 // ====== 导出 CSV（前端直出：BOM + 全字段转义，空表格不出手） ======
 const exportCsv = () => {
   const rows = props.result.tableData || []
-  if (!rows.length) return
+  if (!rows.length) {
+    ElMessage.warning('当前结果没有表格数据，无法导出')
+    return
+  }
   const cols = Object.keys(rows[0])
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
   const csv = '\ufeff' + [
@@ -76,6 +80,7 @@ const exportCsv = () => {
   a.download = `查询结果_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.csv`
   a.click()
   URL.revokeObjectURL(a.href)
+  ElMessage.success(`已导出 CSV（${rows.length} 行）`)
 }
 </script>
 

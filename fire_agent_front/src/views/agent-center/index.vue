@@ -59,6 +59,10 @@ const activeStep = ref(-1)
 const currentTaskId = ref(null)
 const approving = ref(false)
 const cancelling = ref(false)            // 终止进行中：防重复提交/重复弹窗
+const retrying = ref(false)              // 重试进行中：防重复建任务
+// 组件已卸载：审批回读轮询在每次 await 后据此退出，
+// 否则离页后仍会写 taskResult 并新建一条无人接收的 SSE
+let disposed = false
 const approvalMode = ref('approve')       // approve | edit | reject
 const approvalEditContent = ref('')       // edit 模式的编辑内容
 const approvalComment = ref('')           // reject 模式的驳回意见
@@ -425,6 +429,11 @@ const pushHistoryItem = (d, q) => {
 }
 
 const handleExecute = async () => {
+  // 按钮 disabled 只挡鼠标：Ctrl+Enter 与语音识别回调都直连此函数，锁必须在这里
+  if (running.value || approving.value) {
+    ElMessage.warning('当前任务执行中，完成后再发起新任务')
+    return
+  }
   const q = query.value.trim()
   if (!q) {
     ElMessage.warning('请输入分析任务')
@@ -455,6 +464,7 @@ const handleExecute = async () => {
     currentTaskId.value = taskId
     saveCurrentTask(taskId, q) // 记住当前任务：切页/刷新后回来仍是这个任务，而不是"重新开始"
     fetchAgentStatus()
+    ElMessage.success(`任务 #${taskId} 已创建，AI 流水线开始执行`)
 
     // 2) SSE 订阅真实节点进度（fetch + Authorization 头，token 不进 URL）
     subscribeSse(taskId, q)
@@ -530,11 +540,13 @@ const handleResume = async (action) => {
     activeStep.value = pipelineSteps.length
     for (let attempt = 0; attempt < 9; attempt++) {
       if (attempt) await new Promise(r => setTimeout(r, 2000))
+      if (disposed) return // 已离页：不再写视图、不再续订 SSE
       let data = null
       try {
         const d = await fetchTaskDetail(taskId)
         data = d.code === 200 ? d.data : null
       } catch { continue }
+      if (disposed) return
       if (!data) continue
       // 统一装配（含 elapsed_seconds / total_tokens 元信息），报告缺失时先用草稿兜底展示
       taskResult.value = { ...toTaskResult(data), report: data.report || draftReport.value }
@@ -558,6 +570,7 @@ const handleResume = async (action) => {
     }
     // 16s 内未到终态（仍在收尾）→ 订阅 SSE 兜底收终态；
     // 终态事件只会用 DB 完整报告覆盖展示，不会清空或切回流程视图
+    if (disposed) return
     subscribeSse(taskId, query.value.trim())
     // 注意：此处不释放 approving —— 锁保持到 SSE 终态/异常事件确认（useTaskStream 内释放）
   } catch (e) {
@@ -725,6 +738,8 @@ const handleCancel = async (item) => {
 
 // ====== 重试任务：以相同问题新建任务并立即订阅进度 ======
 const handleRetry = async (item) => {
+  if (retrying.value) return
+  retrying.value = true
   try {
     const json = await retryTask(item.id)
     if (json.code !== 200 || !json.data || !json.data.task_id) {
@@ -751,6 +766,8 @@ const handleRetry = async (item) => {
     taskPanelOpen.value = false
   } catch (e) {
     ElMessage.error('重试失败: ' + e.message)
+  } finally {
+    retrying.value = false
   }
 }
 
@@ -768,6 +785,12 @@ const handleNewTaskFromDrawer = () => {
 
 // ====== 删除历史任务（后端数据库 + 本地缓存） ======
 const deleteHistoryItem = async (item) => {
+  const ok = await ElMessageBox.confirm(
+    `确定删除任务 #${item.id}？任务记录与报告将一并删除，不可恢复。`,
+    '删除任务',
+    { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger', cancelButtonText: '取消' },
+  ).then(() => true).catch(() => false)
+  if (!ok) return
   try {
     const json = await deleteTask(item.id)
     if (json.code !== 200) {
@@ -783,6 +806,7 @@ const deleteHistoryItem = async (item) => {
   }
   taskHistory.value = taskHistory.value.filter(t => t.id !== item.id)
   saveHistory()
+  ElMessage.success(`任务 #${item.id} 已删除`)
   if (currentTaskId.value === item.id) {
     // 删除的正是当前查看的任务：清空视图与持久化指针（否则返回本页还会尝试恢复它）
     finishRun()
@@ -896,10 +920,17 @@ const handleKeydown = (e) => {
 
 // ====== 刷新（Agent 状态 + 历史双源同步 + 活跃任务接管） ======
 const handleRefresh = () => {
+  // 点击瞬间给进行中提示，同步完成后再报结果
+  const pending = ElMessage({ message: '正在刷新 Agent 状态与任务历史…', type: 'info', duration: 0 })
   fetchAgentStatus()
   syncHistoryFromApi().then(async () => {
     const ok = await restorePersistedTask()
     if (!ok) restoreActiveTask()
+    pending.close()
+    ElMessage.success('Agent 状态与任务历史已刷新')
+  }).catch((e) => {
+    pending.close()
+    ElMessage.error('刷新失败: ' + (e.message || e))
   })
 }
 
@@ -1067,6 +1098,7 @@ const handleNewTask = () => {
   pendingStartedAt.value = 0
   startedAt.value = 0
   finalElapsed.value = 0
+  ElMessage.info('已开启新任务，输入分析需求后执行')
   formRef.value?.focus()
 }
 
@@ -1083,6 +1115,7 @@ onMounted(() => {
   statusTimer = setInterval(fetchAgentStatus, 10000)
 })
 onUnmounted(() => {
+  disposed = true // 审批回读轮询据此退出，不再写视图/新建 SSE
   clearInterval(tickTimer)
   clearInterval(statusTimer)
   stopGatePoll() // 停止审批闸口详情轮询

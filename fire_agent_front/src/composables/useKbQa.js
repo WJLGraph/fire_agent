@@ -88,6 +88,7 @@ export function useKbQa({ onFinished } = {}) {
     // 会出现"回答已完成、任务进程仍显示生成中"的假状态（用户反馈修复）
     const task = reactive({ key: mySeq, question: q, startedAt: Date.now(), status: 'running', phase: '检索中', model: '', matched: null })
     kbTasks.value = [task, ...kbTasks.value].slice(0, 30)
+    ElMessage.info('问答已提交，正在检索知识库…')
 
     let cancelled = false
     task._cancel = () => { cancelled = true; abortCtl?.abort() }
@@ -137,6 +138,7 @@ export function useKbQa({ onFinished } = {}) {
       task.status = 'done'
       task.model = answerResult.value.llm_model || ''
       task.matched = answerResult.value.references?.length ?? answerResult.value.retrieval?.matched ?? null
+      ElMessage.success('回答生成完成')
       onFinished && onFinished('ok')
     } catch (e) {
       if (stale()) { task.status = 'archived'; return }
@@ -152,6 +154,7 @@ export function useKbQa({ onFinished } = {}) {
           task.status = 'done'
           task.model = json.data.llm_model || ''
           task.matched = json.data.references?.length ?? json.data.retrieval?.matched ?? null
+          ElMessage.success('回答生成完成')
           onFinished && onFinished('ok')
         } else {
           task.status = 'failed'

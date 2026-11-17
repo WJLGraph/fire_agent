@@ -13,12 +13,15 @@ import { updateConfig, fetchLlmModels, fetchBailianQuota as fetchBailianQuotaApi
 
 const props = defineProps({
   configForm: { type: Object, required: true },
+  saving: { type: Boolean, default: false },
 })
 const emit = defineEmits(['refresh-status', 'save'])
 
 // ====== 百炼模型列表 ======
 const modelList = ref(null) // { fetch_ok, available_count, current_model, categories, models, key_info }
 const loadingModels = ref(false)
+// 正在切换的模型 id：行按钮请求期间禁用并显示「切换中」，避免连点与无反馈窗口
+const applying = ref(null)
 const modelCategory = ref('text') // 分类 Tab：text/vision/multimodal/audio/embedding
 
 const categoryTabs = [
@@ -77,6 +80,8 @@ const fetchFreeModels = async () => {
 // 一键切换模型：写 .env 热生效，无需重启
 // text→Chat / embedding→Embedding / vision·multimodal→视觉 / audio→ASR·TTS（按 usage）
 const applyModel = async (mid, category = 'text', usage = '') => {
+  if (applying.value) return
+  applying.value = mid
   let field, label, extra = null
   if (category === 'embedding') {
     field = 'embedding_model'; label = 'Embedding'
@@ -114,6 +119,8 @@ const applyModel = async (mid, category = 'text', usage = '') => {
     }
   } catch {
     ElMessage.error('切换失败')
+  } finally {
+    applying.value = null
   }
 }
 
@@ -224,7 +231,7 @@ const rowCls = ({ row }) => (row.is_current || quotaIsCurrent(row) ? 'is-cur' : 
       <span class="amk-hd__t">阿里云（百炼）配置</span>
       <span class="amk-bdg amk-bdg--accent">对话 · 向量 · 视觉 · 语音</span>
       <span class="amk-sp"></span>
-      <button class="amk-btn" title="保存本卡配置到后端 .env 并热生效" @click="$emit('save')">保存配置</button>
+      <button class="amk-btn" title="保存本卡配置到后端 .env 并热生效" :disabled="saving" @click="$emit('save')">{{ saving ? '保存中…' : '保存配置' }}</button>
       <span class="amk-hd__d amk-mono">DASHSCOPE / COMPATIBLE-MODE</span>
     </div>
     <div class="amk-bd">
@@ -363,10 +370,10 @@ const rowCls = ({ row }) => (row.is_current || quotaIsCurrent(row) ? 'is-cur' : 
               <template #default="{ row }">
                 <button
                   class="amk-btn amk-btn--primary"
-                  :disabled="row.is_current"
+                  :disabled="row.is_current || applying === row.id"
                   @click="applyModel(row.id, row.category, row.usage)"
                 >
-                  {{ row.is_current ? '使用中' : '使用' }}
+                  {{ applying === row.id ? '切换中…' : (row.is_current ? '使用中' : '使用') }}
                 </button>
               </template>
             </el-table-column>
@@ -478,10 +485,10 @@ const rowCls = ({ row }) => (row.is_current || quotaIsCurrent(row) ? 'is-cur' : 
                   <span>
                     <button
                       class="amk-btn amk-btn--primary"
-                      :disabled="!quotaUsage(row) || quotaIsCurrent(row)"
+                      :disabled="!quotaUsage(row) || quotaIsCurrent(row) || applying === row.model"
                       @click="applyModel(row.model, row.category, quotaUsage(row)?.usage || '')"
                     >
-                      {{ quotaIsCurrent(row) ? '使用中' : '使用' }}
+                      {{ applying === row.model ? '切换中…' : (quotaIsCurrent(row) ? '使用中' : '使用') }}
                     </button>
                   </span>
                 </el-tooltip>

@@ -78,6 +78,9 @@ let hovered = null
 let raycaster = new THREE.Raycaster()
 let pointerNdc = new THREE.Vector2()
 let downXY = null
+let flyAnim = null         // 区域定位相机飞行 { fromPos, toPos, fromTgt, toTgt, k }
+let focusMesh = null       // 定位命中的州市网格（持续抬升高亮，直至复位/切换目标）
+let focusCityName = null   // 定位中的州市名：非空时其余州市数据柱隐藏（防遮挡）
 
 // ====== 构建地图 ======
 function buildMap() {
@@ -288,16 +291,20 @@ function buildClusters() {
 
   const centers = regionMeshes.map(m => m.userData)
 
-  // 1) 0 火点州市保留基柱，保证全省 16 州市全覆盖
+  // 1) 0 火点州市保留基柱，保证全省 16 州市全覆盖；定位中只保留目标州市
   const cityCounts = {}
   centers.forEach(c => { cityCounts[c.name] = 0 })
-  const feats = (props.firePoints && props.firePoints.features) || []
+  const allFeats = (props.firePoints && props.firePoints.features) || []
+  // 定位聚焦：只保留目标州市的火点柱，其余数据柱隐藏（拉近后其他柱会遮挡目标）
+  const feats = focusCityName
+    ? allFeats.filter(f => cityOfPoint(f, centers) === focusCityName)
+    : allFeats
   feats.forEach(f => {
     const name = cityOfPoint(f, centers)
     if (name && cityCounts[name] != null) cityCounts[name]++
   })
   Object.entries(cityCounts).forEach(([name, count]) => {
-    if (count === 0) {
+    if (count === 0 && (!focusCityName || name === focusCityName)) {
       const center = centers.find(c => c.name === name)
       if (center) makeBar(center.center.x, center.center.y, 0, 1)
     }
@@ -474,10 +481,36 @@ function onPointerUp(e) {
 }
 
 // ====== 渲染循环 ======
+// 2D/3D 用 v-show 切换：隐藏时组件仍挂载，rAF 会持续满帧渲染一张看不见的地图。
+// 这里以「宿主有尺寸 + 标签页可见」为准入条件，隐藏即停帧，恢复时重置时钟避免时间跳变。
+function canRender() {
+  const host = hostRef.value
+  return !!renderer && !document.hidden && !!host && host.clientWidth > 0 && host.clientHeight > 0
+}
+
+function syncLoop() {
+  if (canRender()) {
+    if (!rafId) { clock.getDelta(); tick() }
+  } else if (rafId) {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+}
+
 function tick() {
+  if (!canRender()) { rafId = 0; return }
   rafId = requestAnimationFrame(tick)
   const delta = Math.min(clock.getDelta(), 0.1)
   const elapsed = clock.elapsedTime
+
+  // 区域定位：相机飞向州市上空（1.2s ease-out），与入场动画互斥
+  if (flyAnim) {
+    flyAnim.k = Math.min(1, flyAnim.k + delta / 1.2)
+    const e = 1 - Math.pow(1 - flyAnim.k, 3)
+    camera.position.lerpVectors(flyAnim.fromPos, flyAnim.toPos, e)
+    controls.target.lerpVectors(flyAnim.fromTgt, flyAnim.toTgt, e)
+    if (flyAnim.k >= 1) flyAnim = null
+  }
 
   // 入场：相机从高空俯视降轨至斜视（2.2s ease-out）
   if (introProgress < 1) {
@@ -508,9 +541,9 @@ function tick() {
       }
     })
   }
-  // 悬停州市抬升
+  // 悬停州市抬升（定位中的州市持续保持抬升，直至复位或切换目标）
   regionMeshes.forEach(m => {
-    const target = m === hovered ? 1.5 : 1
+    const target = (m === hovered || m === focusMesh) ? 1.5 : 1
     m.scale.z += (target - m.scale.z) * 0.12
   })
 
@@ -590,6 +623,7 @@ function init() {
   host.addEventListener('pointerup', onPointerUp)
 
   resizeObserver = new ResizeObserver(() => {
+    syncLoop() // v-show 隐藏/显示时宿主尺寸归零/恢复，据此停帧或续帧
     const nw = host.clientWidth, nh = host.clientHeight
     if (!nw || !nh) return
     camera.aspect = nw / nh
@@ -600,12 +634,15 @@ function init() {
   })
   resizeObserver.observe(host)
 
+  document.addEventListener('visibilitychange', syncLoop)
   clock.start()
-  tick()
+  syncLoop()
 }
 
 function dispose() {
   cancelAnimationFrame(rafId)
+  rafId = 0
+  document.removeEventListener('visibilitychange', syncLoop)
   if (rebuildTimer) { clearTimeout(rebuildTimer); rebuildTimer = null }
   const host = hostRef.value
   if (host) {
@@ -646,15 +683,53 @@ watch(() => props.firePoints, () => scheduleClusters())
 // 明暗主题联动
 watch(() => themeStore.mode, () => applySceneTheme())
 
-/** 复位视角（dock「全省」按钮在 3D 模式下调用） */
+/** 复位视角（dock「全省」按钮在 3D 模式下调用）：相机回到入场视角并解除定位聚焦 */
 function resetView() {
+  flyAnim = null
+  focusMesh = null
+  focusCityName = null
   introProgress = 0
   introClusterDone = false
   controls.enabled = false
   controls.target.set(0, 0.4, 0)
+  scheduleClusters()   // 全量数据柱恢复（定位期间隐藏的其余州市柱重新出现）
 }
 
-defineExpose({ resetView })
+/**
+ * 区域定位：相机飞向目标州市上空并保持当前斜视方位，目标网格持续抬升，
+ * 其余州市数据柱隐藏（防遮挡）。与 2D 的 flyToExtent/highlightCity 同链路，
+ * 由大屏「检索」在 3D 模式调用；dock「全省」按钮走 resetView 解除聚焦。
+ */
+function focusCity(name) {
+  if (!camera || !controls || !mapGroup || !name) return
+  const mesh = regionMeshes.find(m => {
+    const n = m.userData.name || ''
+    return n === name || n.includes(name) || name.includes(n)
+  })
+  if (!mesh) return
+  // 入场动画未完：直接跳到终态，避免两路相机写入互相覆盖
+  if (introProgress < 1) {
+    introProgress = 1
+    introClusterDone = true
+  }
+  const wp = mesh.userData.center.clone().applyMatrix4(mapGroup.matrixWorld)
+  wp.y += DEPTH / 2
+  const dir = camera.position.clone().sub(controls.target)
+  if (dir.lengthSq() < 1e-6) dir.set(0, 8, 8)
+  flyAnim = {
+    fromPos: camera.position.clone(),
+    toPos: wp.clone().add(dir.normalize().multiplyScalar(9.5)),
+    fromTgt: controls.target.clone(),
+    toTgt: wp.clone(),
+    k: 0,
+  }
+  controls.enabled = true
+  focusMesh = mesh
+  focusCityName = mesh.userData.name
+  scheduleClusters()   // 立即按聚焦态重建数据柱
+}
+
+defineExpose({ resetView, focusCity })
 
 onMounted(init)
 onBeforeUnmount(dispose)
